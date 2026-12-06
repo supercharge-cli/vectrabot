@@ -17,6 +17,7 @@ type eventHub struct {
 	ring  []hubFrame
 	subs  map[chan hubFrame]struct{}
 	epoch string
+	bus   *chatBus
 }
 
 type hubFrame struct {
@@ -27,7 +28,18 @@ type hubFrame struct {
 const eventRing = 2000
 
 func newEventHub() *eventHub {
-	return &eventHub{subs: map[chan hubFrame]struct{}{}, epoch: strconv.FormatInt(time.Now().UnixMilli(), 36)}
+	h := &eventHub{subs: map[chan hubFrame]struct{}{}, epoch: strconv.FormatInt(time.Now().UnixMilli(), 36)}
+	h.bus = newChatBus()
+	if busConfigured() {
+		// The mirror rides behind local delivery; the timer batches
+		// bursts so a chatty turn is a handful of pushes, not hundreds.
+		go func() {
+			for range time.Tick(busFlushEvery / 2) {
+				h.bus.push(false)
+			}
+		}()
+	}
+	return h
 }
 
 func (h *eventHub) publish(kind string, payload map[string]any) {
@@ -52,6 +64,11 @@ func (h *eventHub) publish(kind string, payload map[string]any) {
 		case ch <- frame:
 		default: // a stalled client misses frames and resyncs on reconnect
 		}
+	}
+	if h.bus != nil {
+		// The mirror push is async and never blocks local subscribers; the
+		// batch leaves on the hub's flush timer.
+		h.bus.offer(kind, h.seq, payload)
 	}
 }
 
