@@ -1,6 +1,9 @@
 package com.openmausbot.companion.ui
 
 import android.content.Intent
+import com.openmausbot.companion.BuildConfig
+import com.openmausbot.companion.storage.CloudCredentialStore
+import com.openmausbot.companion.storage.KeystoreTokenStore
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
@@ -104,7 +107,8 @@ private const val CLOUD_BASE = "https://infra.xibeai.in"
 private val jsonType = "application/json; charset=utf-8".toMediaType()
 
 private class CloudApi {
-    private val http = OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).build()
 
     fun post(path: String, token: String?, body: String): JSONObject {
         val call = Request.Builder().url(CLOUD_BASE + path).post(body.toRequestBody(jsonType))
@@ -138,28 +142,60 @@ private data class ChatMessage(val fromUser: Boolean, val text: String, val meta
 fun CloudWorkspaceScreen() {
     val api = remember { CloudApi() }
     val context = LocalContext.current
-    val account = remember { context.getSharedPreferences("vectra.cloud", android.content.Context.MODE_PRIVATE) }
+    val account = remember(context) {
+        CloudCredentialStore(
+            context.getSharedPreferences("vectra.cloud", android.content.Context.MODE_PRIVATE),
+            KeystoreTokenStore(context),
+        )
+    }
     val scope = rememberCoroutineScope()
-    var email by rememberSaveable { mutableStateOf(account.getString("email", "").orEmpty()) }
+    var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var token by rememberSaveable { mutableStateOf(account.getString("token", "").orEmpty()) }
+    var token by remember { mutableStateOf("") }
+    var restoring by remember { mutableStateOf(true) }
+    var clearingSession by remember { mutableStateOf(false) }
     var workspaces by remember { mutableStateOf(listOf<WorkspaceRow>()) }
     var listed by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf<OpenSandbox?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
 
-    fun signOut(message: String = "") {
-        account.edit().remove("token").remove("email").apply()
-        token = ""; open = null; workspaces = emptyList(); listed = false; error = message
+    LaunchedEffect(account) {
+        try {
+            val saved = account.restore()
+            if (email.isBlank()) email = saved.email
+            token = saved.token
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "Couldn’t restore the saved cloud session. Sign in again."
+        } finally {
+            restoring = false
+        }
     }
-    suspend fun attach(row: WorkspaceRow): OpenSandbox {
+
+    fun signOut(message: String = "") {
+        clearingSession = true
+        token = ""; password = ""; open = null; workspaces = emptyList(); listed = false; error = message
+        scope.launch {
+            try {
+                account.clear()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Couldn’t verify that the saved session was cleared."
+            } finally {
+                clearingSession = false
+            }
+        }
+    }
+    suspend fun attach(row: WorkspaceRow, authority: String): OpenSandbox {
         // /attach wakes the sandbox itself; a separate /wake would double the wait.
-        val attach = withContext(Dispatchers.IO) { api.post("/api/instances/${row.id}/attach", token, JSONObject().put("device", "phone").toString()) }
+        val attach = withContext(Dispatchers.IO) { api.post("/api/instances/${Uri.encode(row.id)}/attach", authority, JSONObject().put("device", "phone").toString()) }
         val host = attach.optString("url")
         val session = attach.optString("token")
         if (host.isBlank() || session.isBlank()) throw IllegalStateException("The workspace did not return a session")
-        return OpenSandbox(row.id, row.name, host, session, token)
+        return OpenSandbox(row.id, row.name, host, session, authority)
     }
     suspend fun loadList(with: String) {
         val rows = withContext(Dispatchers.IO) { api.get("/api/instances", with) }.optJSONArray("instances")
@@ -169,8 +205,13 @@ fun CloudWorkspaceScreen() {
                 add(WorkspaceRow(item.optString("id"), item.optString("name", "Workspace"), item.optString("status", "unknown")))
             }
         }
+        if (token != with) return
         workspaces = next
-        if (next.size == 1 && open == null) open = attach(next.first())
+        if (next.size == 1 && open == null) {
+            val attached = attach(next.first(), with)
+            if (token != with) return
+            open = attached
+        }
         listed = true
     }
     fun run(block: suspend () -> Unit) {
@@ -179,13 +220,35 @@ fun CloudWorkspaceScreen() {
             try { block() } catch (e: SessionExpired) { signOut(e.message ?: "") } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Something went wrong" } finally { busy = false }
         }
     }
-    LaunchedEffect(token) { if (token.isNotBlank() && !listed) run { loadList(token) } }
+    LaunchedEffect(token) {
+        val activeToken = token
+        if (activeToken.isBlank() || listed) return@LaunchedEffect
+        busy = true
+        error = ""
+        try {
+            loadList(activeToken)
+        } catch (expired: SessionExpired) {
+            if (token == activeToken) signOut(expired.message.orEmpty())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failed: Exception) {
+            if (token == activeToken) {
+                error = failed.message ?: "Couldn't load workspaces."
+                listed = true // Show the retry/sign-out controls rather than spin forever.
+            }
+        } finally {
+            if (token == activeToken || token.isEmpty()) busy = false
+        }
+    }
     BackHandler(enabled = open != null && workspaces.size >= 2) { open = null }
 
     VectraTheme { Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(modifier = Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             val current = open
             when {
+                restoring -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Vx.accent)
+                }
                 token.isBlank() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Column(
                         Modifier.widthIn(max = 400.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Vx.panel).border(1.dp, Vx.line, RoundedCornerShape(16.dp)).padding(28.dp),
@@ -209,11 +272,12 @@ fun CloudWorkspaceScreen() {
                                 val body = JSONObject().put("email", email.trim()).put("password", password).toString()
                                 val next = withContext(Dispatchers.IO) { api.post("/api/auth/login", null, body) }.optString("token")
                                 if (next.isBlank()) throw IllegalStateException("The server did not return a token")
-                                account.edit().putString("token", next).putString("email", email.trim()).apply()
+                                account.save(email.trim(), next)
+                                // The token-keyed effect owns hydration; doing it here too
+                                // used to list and attach twice after a fresh sign-in.
                                 password = ""; token = next
-                                loadList(next)
                             }
-                        }, enabled = !busy && email.isNotBlank() && password.isNotBlank(), modifier = Modifier.fillMaxWidth().height(42.dp)) { Text(if (busy) "Signing in…" else "Continue") }
+                        }, enabled = !busy && !clearingSession && email.isNotBlank() && password.isNotBlank(), modifier = Modifier.fillMaxWidth().height(42.dp)) { Text(if (busy) "Signing in…" else "Continue") }
                     }
                 }
                 current == null && !listed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Vx.accent) }
@@ -232,7 +296,13 @@ fun CloudWorkspaceScreen() {
                                         Text(row.name, style = MaterialTheme.typography.titleMedium)
                                         Text(row.status, style = MaterialTheme.typography.bodySmall, color = statusColor(row.status))
                                     }
-                                    Button(onClick = { run { open = attach(row) } }, enabled = !busy) { Text(if (row.status == "paused") "Wake" else "Open") }
+                                    Button(onClick = {
+                                        val authority = token
+                                        run {
+                                            val attached = attach(row, authority)
+                                            if (token == authority) open = attached
+                                        }
+                                    }, enabled = !busy) { Text(if (row.status == "paused") "Wake" else "Open") }
                                 }
                             }
                         }
@@ -302,6 +372,19 @@ private fun WorkspaceView(
     var toast by remember { mutableStateOf("") }
     LaunchedEffect(toast) { if (toast.isNotBlank()) { delay(2600); toast = "" } }
     val main = remember { Handler(Looper.getMainLooper()) }
+    var rustPreviewAvailable by remember(bots) { mutableStateOf(false) }
+    var rustPreviewOpen by remember(bots, bots.threadId) { mutableStateOf(false) }
+    LaunchedEffect(bots, panel, tab) {
+        if (BuildConfig.RUST_CHAT_PREVIEW && panel == Panel.Chat && tab == 0 && !rustPreviewAvailable) {
+            rustPreviewAvailable = try {
+                withContext(Dispatchers.IO) { bots.client.rustPreviewAvailable() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
 
     suspend fun reload() {
         val list = withContext(Dispatchers.IO) { bots.client.bots() }
@@ -362,6 +445,11 @@ private fun WorkspaceView(
                     IconAction(Icons.Default.Info, "Bot details") { panel = Panel.Info }
                 }
                 ViewTabs(tab) { tab = it }
+                if (BuildConfig.RUST_CHAT_PREVIEW && rustPreviewAvailable && tab == 0 && bots.threadId.isNotBlank()) {
+                    TextButton(onClick = { rustPreviewOpen = true }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                        Text("Rust chat preview")
+                    }
+                }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Vx.line))
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (tab) {
@@ -374,6 +462,13 @@ private fun WorkspaceView(
             }
         }
         if (toast.isNotBlank()) Text(toast, color = Vx.text, fontSize = 13.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp).clip(Vx.small).background(Vx.raised2).border(1.dp, Vx.line2, Vx.small).padding(horizontal = 14.dp, vertical = 9.dp).testTag("toast"))
+    }
+    if (BuildConfig.RUST_CHAT_PREVIEW && rustPreviewOpen) {
+        val thread = bots.threadId
+        RustChatPreviewDialog(
+            onDismiss = { rustPreviewOpen = false },
+            send = { text -> withContext(Dispatchers.IO) { bots.client.sendRustPreview(thread, text) } },
+        )
     }
     if (creating || editing != null) {
         val existing = editing

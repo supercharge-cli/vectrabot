@@ -99,6 +99,7 @@ android {
         minSdk = 26
         targetSdk = 37
         versionCode = appVersionCode
+        buildConfigField("boolean", "RUST_CHAT_PREVIEW", "false")
         versionName = appVersionName
     }
 
@@ -128,6 +129,7 @@ android {
     buildTypes {
         create("preview") {
             initWith(getByName("debug"))
+            buildConfigField("boolean", "RUST_CHAT_PREVIEW", "true")
             applicationIdSuffix = ".preview"
             versionNameSuffix = "-threads-preview"
             matchingFallbacks += "debug"
@@ -176,6 +178,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

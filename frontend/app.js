@@ -1,6 +1,9 @@
+import { loadDesktopAssets, loadTerminalAssets } from "./tool-assets.mjs";
 // Vectrabot PC app: a client of Vectra Cloud (sign-in, workspaces, desktop
 // handoff) and of the workspace host inside each sandbox (bots, threads,
 // streaming chat, terminal, preview, desktop frames).
+
+import { rustPreviewTarget, sendRustPreview } from "./rust-chat-preview.mjs";
 
 // A page served from this machine may point at a local cloud for testing.
 // Anywhere else it always signs in to the real cloud.
@@ -311,7 +314,7 @@ function selectTab(tab) {
   $("#share").hidden = tab !== "chat";
   if (!state.ws?.session) return;
   if (tab === "desktop") startDesktop(); else stopLive();
-  if (tab === "terminal") openTerminal();
+  if (tab === "terminal") openTerminal().catch(error => wsError(error.message));
   if (tab === "preview") refreshPorts();
   if (tab === "routines") loadRoutines();
   if (tab === "chat") $("#chat-prompt").focus();
@@ -992,6 +995,47 @@ function answered(r, text) {
 // ---------- composer ----------
 const prompt = $("#chat-prompt");
 function sessionOf() { return state.sessions.get(state.threadId) || {}; }
+function openRustPreview(origin, workspace, thread) {
+  const status = h("p", { role: "status", class: "faint" }, "Uses your configured provider. Text only; no coding worker is started.");
+  const reply = h("pre", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" }, "aria-live": "polite" });
+  const input = h("textarea", { rows: 4, maxlength: 8000, required: true, "aria-label": "Rust preview message" });
+  const send = h("button", { class: "btn sm primary", type: "submit" }, "Send");
+  const dialog = h("dialog", { "aria-labelledby": "rust-preview-label" });
+  const close = h("button", { class: "btn sm ghost", type: "button", onclick: () => dialog.close() }, "Close");
+  const form = h("form", {},
+    h("div", { class: "dlg-head" }, h("h3", { id: "rust-preview-label" }, "Rust chat preview"), close),
+    h("div", { class: "dlg-body" }, status, reply, input),
+    h("div", { class: "dlg-foot" }, send));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const message = input.value.trim();
+    if (!message || send.disabled) return;
+    if (state.ws?.id !== workspace.id || state.ws?.session !== workspace.session ||
+        rustPreviewTarget(location.href, state.ws?.host) !== origin) {
+      status.textContent = "The workspace changed. Reopen the Rust preview.";
+      return;
+    }
+    send.disabled = true;
+    reply.textContent = "";
+    status.textContent = "Waiting for the reply…";
+    try {
+      reply.textContent = await sendRustPreview(origin, workspace.session, thread, message);
+      input.value = "";
+      status.textContent = "Reply received.";
+    } catch (error) {
+      status.textContent = error.message || "The local Rust preview couldn’t confirm a reply.";
+    } finally {
+      send.disabled = false;
+    }
+  });
+  dialog.append(form);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  input.focus();
+}
+
+
 function renderComposer() {
   const s = sessionOf();
   $("#chat-stop").hidden = !s.busy; $("#chat-send").hidden = !!s.busy && !prompt.value.trim();
@@ -999,6 +1043,10 @@ function renderComposer() {
   const foot = $("#composer-foot"); foot.replaceChildren();
   const opts = Array.isArray(s.configOptions) ? s.configOptions : [];
   const parts = [];
+  const rustTarget = rustPreviewTarget(location.href, state.ws?.host);
+  if (rustTarget && /^[a-zA-Z0-9_-]{1,64}$/.test(state.threadId)) {
+    parts.push(h("button", { class: "foot-opt", type: "button", onclick: () => openRustPreview(rustTarget, state.ws, state.threadId) }, "Rust preview"));
+  }
   for (const o of opts) {
     if (o.type && o.type !== "select") continue;
     const cur = (o.options || []).find((x) => x.value === o.currentValue);
@@ -1625,11 +1673,18 @@ async function vncTicket() {
 }
 let RFB;
 async function connectVnc() {
+  const workspace = state.ws;
+  const control = desk.control;
+  if (!workspace || !control) return;
+  await loadDesktopAssets();
+  if (state.ws !== workspace || desk.control !== control) return;
   RFB ||= globalThis.NovncRFB?.default || globalThis.NovncRFB;
   if (typeof RFB !== "function") throw new Error("Desktop viewer failed to load");
+  const ticket = await vncTicket();
+  if (state.ws !== workspace || desk.control !== control) return;
   desk.rfb?.disconnect();
   const view = $("#vnc"); view.replaceChildren(); view.hidden = false; $("#live").hidden = true; stagePlaceholder("");
-  const rfb = new RFB(view, await vncTicket(), { shared: true, credentials: {} });
+  const rfb = new RFB(view, ticket, { shared: true, credentials: {} });
   desk.rfb = rfb;
   rfb.scaleViewport = true; rfb.resizeSession = false; rfb.qualityLevel = 8; rfb.compressionLevel = 2; rfb.focusOnClick = true;
   rfb.addEventListener("connect", () => { setDesk("You have control", "ok"); $("#reconnect").hidden = true; rfb.focus(); });
@@ -1736,7 +1791,11 @@ function terminalId() {
   if (!id) { id = crypto.randomUUID().replace(/-/g, ""); sessionStorage.setItem(key, id); }
   return id;
 }
-async function openTerminal() {
+async function openTerminal(force = false) {
+  const workspace = state.ws;
+  if (!workspace || state.tab !== "terminal") return;
+  if (!term.xterm) await loadTerminalAssets();
+  if (state.ws !== workspace || state.tab !== "terminal") return;
   if (!term.xterm) {
     const Terminal = globalThis.Terminal;
     const FitAddon = globalThis.FitAddon?.FitAddon || globalThis.FitAddon;
@@ -1749,7 +1808,7 @@ async function openTerminal() {
   }
   term.wanted = true;
   requestAnimationFrame(() => term.fit.fit());
-  if (!term.socket || term.socket.readyState > 1) connectTerminal();
+  if (force || !term.socket || term.socket.readyState > 1) connectTerminal();
   term.xterm.focus();
 }
 function connectTerminal() {

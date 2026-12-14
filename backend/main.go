@@ -73,6 +73,13 @@ func newServer(tokens *tokenStore, root string) http.Handler {
 	guard("DELETE /v1/files", func(w http.ResponseWriter, r *http.Request) { serveDeleteFile(root, w, r) })
 	guard("POST /v1/folders", func(w http.ResponseWriter, r *http.Request) { serveMakeDir(root, w, r) })
 	guard("GET /v1/status", work.serveStatus)
+	if rustChat := newRustChatBridge(root); rustChat != nil {
+		guard("GET /v1/chat/experimental", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, map[string]bool{"enabled": true})
+		})
+		guard("POST /v1/chat/experimental", rustChat.serve)
+	}
 	shells := newShellPool(root)
 	guard("GET /v1/terminal", func(w http.ResponseWriter, r *http.Request) {
 		defer work.track(&work.terminals)()

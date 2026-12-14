@@ -74,6 +74,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -114,7 +116,12 @@ internal fun BotChatPane(state: BotsState, onProviders: () -> Unit, onNotice: (S
     val bot = state.bot ?: return
     val list = rememberLazyListState()
     val messages = state.thread()
+    val transcript by remember(tid, messages) {
+        derivedStateOf(structuralEqualityPolicy()) { planTranscript(messages) }
+    }
+    val olderButton = state.hasMore[tid] == true
     val session = state.session
+    var initialScroll by remember(tid) { mutableStateOf(true) }
     var loadingOlder by remember { mutableStateOf(false) }
     fun act(block: suspend () -> Unit) = scope.launch {
         try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { onNotice(e.message ?: "Request failed") }
@@ -129,34 +136,43 @@ internal fun BotChatPane(state: BotsState, onProviders: () -> Unit, onNotice: (S
         }
         runCatching { val s = withContext(Dispatchers.IO) { client.open(tid) }; state.sessions[tid] = s }
     }
-    LaunchedEffect(tid, messages.size) { if (messages.isNotEmpty()) list.animateScrollToItem(messages.size) }
+    LaunchedEffect(tid, transcript.rows.lastOrNull()?.key) {
+        if (transcript.rows.isEmpty()) return@LaunchedEffect
+        val target = transcript.rows.lastIndex + if (olderButton) 1 else 0
+        if (initialScroll) {
+            list.scrollToItem(target)
+            initialScroll = false
+        } else {
+            val layout = list.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            if (!list.canScrollForward || lastVisible >= layout.totalItemsCount - 3) {
+                list.animateScrollToItem(target)
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat-log"), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (state.hasMore[tid] == true) item {
+            if (olderButton) item(key = "load-earlier") {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     QuietButton(if (loadingOlder) "Loading…" else "Load earlier messages") {
                         if (!loadingOlder) { loadingOlder = true; act { try { state.loaded(tid, withContext(Dispatchers.IO) { client.messages(tid, before = messages.firstOrNull()?.id) }, older = true) } finally { loadingOlder = false } } }
                     }
                 }
             }
-            if (messages.isEmpty()) item { EmptyChat(bot) }
-            val shown = messages.mapIndexedNotNull { i, m -> if (m.kind == "tool" || m.kind == "thought" || m.kind == "todo" || m.kind == "changes") null else i }
-            items(shown.size, key = { shown[it] }) { slot ->
-                val i = shown[slot]
-                val m = messages[i]
-                val prev = messages.subList(0, i).lastOrNull { it.kind != "tool" && it.kind != "thought" && it.kind != "todo" && it.kind != "changes" }
-                val showLabel = !m.fromUser && (prev == null || prev.fromUser)
-                MessageView(m, bot, showLabel, client, messages, i, last = i == messages.lastIndex,
+            if (transcript.rows.isEmpty()) item(key = "empty-chat") { EmptyChat(bot) }
+            items(transcript.rows.size, key = { transcript.rows[it].key }) { slot ->
+                val row = transcript.rows[slot]
+                val m = messages.getOrNull(row.index) ?: return@items
+                MessageView(m, bot, row.showLabel, client, messages, row.index, last = row.index == messages.lastIndex,
                     onRespond = { req, answer -> act { withContext(Dispatchers.IO) { client.respond(tid, req.id, answer) } } },
                     onRetry = { text -> act { withContext(Dispatchers.IO) { client.send(bot.id, tid, text) } } },
                     onProviders = onProviders,
-                    lastUserText = messages.lastOrNull { it.fromUser }?.text,
+                    lastUserText = transcript.lastUserText,
                 )
             }
             val streaming = messages.lastOrNull()?.let { !it.fromUser && it.kind == "text" } == true
-            if (session.busy && !streaming) item {
-                val anchor = messages.lastIndex
+            if (session.busy && !streaming) item(key = "working-status") {
                 WorkingRow(bot, messages)
             }
         }

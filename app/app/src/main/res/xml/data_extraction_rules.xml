@@ -16,6 +16,7 @@
         <exclude
             domain="sharedpref"
             path="companion_device_token.xml" />
+        <exclude domain="sharedpref" path="vectra.cloud.xml" />
         <exclude
             domain="sharedpref"
             path="openmaus.permissions.xml" />
@@ -27,6 +28,7 @@
         <exclude
             domain="sharedpref"
             path="companion_device_token.xml" />
+        <exclude domain="sharedpref" path="vectra.cloud.xml" />
         <exclude
             domain="sharedpref"
             path="openmaus.permissions.xml" />

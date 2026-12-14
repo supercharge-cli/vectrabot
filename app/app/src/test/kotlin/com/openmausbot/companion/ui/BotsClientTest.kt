@@ -47,6 +47,31 @@ class BotsClientTest {
         assertEquals("t1", body.getString("threadId")); assertEquals("hello", body.getString("text"))
     }
 
+    @Test fun rustPreviewUsesWorkspaceSessionWithoutReplayingChat() {
+        server.enqueue(MockResponse().setBody("""{"enabled":true}"""))
+        server.enqueue(MockResponse().setBody("""{"text":"verified"}"""))
+        assertTrue(client.rustPreviewAvailable())
+        assertEquals("verified", client.sendRustPreview("thread-1", "hi"))
+        val capability = server.takeRequest()
+        assertEquals("GET", capability.method)
+        assertEquals("/v1/chat/experimental", capability.path)
+        val chat = server.takeRequest()
+        assertEquals("POST", chat.method)
+        assertEquals("/v1/chat/experimental", chat.path)
+        assertEquals("Bearer dev-session", chat.getHeader("authorization"))
+        val body = JSONObject(chat.body.readUtf8())
+        assertEquals("default", body.getString("agent"))
+        assertEquals("thread-1", body.getString("thread"))
+        assertEquals("hi", body.getString("message"))
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertFalse(client.rustPreviewAvailable())
+        server.takeRequest()
+        server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", server.url("/legacy")))
+        assertTrue(runCatching { client.sendRustPreview("thread-1", "hi") }.exceptionOrNull() is HostError)
+        assertEquals("/v1/chat/experimental", server.takeRequest().path)
+        assertEquals(4, server.requestCount)
+    }
+
     @Test fun reattachesOnceOn401() {
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"session expired"}"""))
         server.enqueue(MockResponse().setBody("""{"bots":[]}"""))
@@ -76,7 +101,8 @@ class BotsClientTest {
         assertEquals(listOf("hello", "message", "turn"), frames.map { it.kind })
         assertEquals("e1.2", cursor)
         val req = server.takeRequest()
-        assertTrue(req.path!!.startsWith("/api/events?token=dev-session&since=e0.5"))
+        assertEquals("/api/events?since=e0.5", req.path)
+        assertEquals("Bearer dev-session", req.getHeader("authorization"))
     }
 
     @Test fun providersStatusAndLoginShapes() {

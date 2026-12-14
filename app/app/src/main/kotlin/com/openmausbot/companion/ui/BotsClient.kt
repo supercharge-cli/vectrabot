@@ -257,6 +257,49 @@ internal class BotsClient(
         }
     }
 
+    private val rustPreviewHttp by lazy {
+        http.newBuilder().followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).build()
+    }
+
+    private fun rustPreviewRequest(payload: JSONObject? = null): JSONObject {
+        check(host.isNotBlank() && session.isNotBlank()) { "Open a workspace first." }
+        val request = Request.Builder().url(host.trimEnd('/') + "/v1/chat/experimental")
+            .header("authorization", "Bearer $session").header("accept", "application/json")
+        if (payload != null) {
+            val body = payload.toString().toRequestBody(botsJson)
+            request.post(object : okhttp3.RequestBody() {
+                override fun contentType() = body.contentType()
+                override fun contentLength() = body.contentLength()
+                override fun isOneShot() = true
+                override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+            })
+        }
+        return rustPreviewHttp.newCall(request.build()).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            val result = if (raw.trimStart().startsWith("{")) JSONObject(raw) else JSONObject()
+            if (!response.isSuccessful) {
+                throw HostError(response.code, result.optString("error").ifBlank { "Rust preview unavailable" })
+            }
+            result
+        }
+    }
+
+    fun rustPreviewAvailable(): Boolean = try {
+        rustPreviewRequest().optBoolean("enabled")
+    } catch (error: HostError) {
+        if (error.status == 404 || error.status == 405) false else throw error
+    }
+
+    fun sendRustPreview(threadId: String, message: String): String {
+        require(Regex("[a-zA-Z0-9_-]{1,64}").matches(threadId)) { "This thread can't use the Rust preview." }
+        require(message.isNotBlank() && message.toByteArray(Charsets.UTF_8).size <= 8192) {
+            "Enter a message no larger than 8 KiB."
+        }
+        val result = rustPreviewRequest(JSONObject().put("agent", "default").put("thread", threadId).put("message", message))
+        return result.optString("text").also { check(it.isNotBlank()) { "The Rust preview returned no reply." } }
+    }
+
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
     fun bots(): List<Bot> = call("GET", "/api/bots").optJSONArray("bots").mapObjects(::parseBot)
@@ -361,8 +404,10 @@ internal class BotsClient(
      */
     fun events(since: String, stop: () -> Boolean, onFrame: (HostFrame) -> Unit): String {
         var cursor = since
-        val url = (host.trimEnd('/') + "/api/events").toHttpUrl().newBuilder().addQueryParameter("token", session).apply { if (cursor.isNotBlank()) addQueryParameter("since", cursor) }.build()
-        val req = Request.Builder().url(url).header("accept", "text/event-stream").build()
+        val url = (host.trimEnd('/') + "/api/events").toHttpUrl().newBuilder()
+            .apply { if (cursor.isNotBlank()) addQueryParameter("since", cursor) }.build()
+        val req = Request.Builder().url(url).header("accept", "text/event-stream")
+            .header("authorization", "Bearer $session").build()
         stream.newCall(req).execute().use { res ->
             if (res.code == 401) throw HostError(401, "Session expired")
             if (!res.isSuccessful) throw HostError(res.code, "Event stream failed (${res.code})")

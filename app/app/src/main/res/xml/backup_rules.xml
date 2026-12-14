@@ -18,6 +18,7 @@
     <exclude
         domain="sharedpref"
         path="companion_device_token.xml" />
+    <exclude domain="sharedpref" path="vectra.cloud.xml" />
     <exclude
         domain="sharedpref"
         path="__androidx_security_crypto_encrypted_prefs__.xml" />
