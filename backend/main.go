@@ -93,6 +93,11 @@ func newServer(tokens *tokenStore, root string) http.Handler {
 	guard("POST /v1/computer/handoff", desktop.serveHandoff)
 	guard("GET /v1/computer/vnc-ticket", desktop.serveTicket)
 	screen := newScreenGrabber(desktop.vncAddr)
+	watch := browserWatch(screen)
+	guard("GET /v1/computer/browser", func(w http.ResponseWriter, r *http.Request) {
+		defer work.track(&work.viewers)()
+		watch.ServeHTTP(w, r)
+	})
 	guard("GET /v1/computer/frame", func(w http.ResponseWriter, r *http.Request) {
 		defer work.track(&work.viewers)()
 		screen.serveFrame(w, r)
