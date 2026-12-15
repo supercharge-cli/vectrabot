@@ -108,6 +108,12 @@ func fakeAgent() {
 					send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]string{"stopReason": reason}})
 				}
 				switch last {
+				case "Build it.":
+					prompt, _ := json.Marshal(blocks)
+					if strings.Contains(string(prompt), "Use Next.js and port 3000.") &&
+						strings.Contains(string(prompt), "I will use the title Chief.") {
+						chunk(sid, "Worker received the full conversation")
+					}
 				case "ask":
 					a := ask("_x.ai/ask_user_question", map[string]any{"sessionId": sid, "toolCallId": "t1", "questions": []map[string]any{{"question": "Color?", "options": []map[string]string{{"label": "Red"}, {"label": "Blue"}}, "multiSelect": false}}})
 					chunk(sid, "answer: "+string(a))

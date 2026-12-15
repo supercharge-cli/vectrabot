@@ -677,10 +677,12 @@ func (h *botHub) runTurn(threadID, text string) {
 	if worker {
 		text = strings.TrimSpace(strings.TrimPrefix(text, "/work "))
 	} else {
-		if h.tryRustTurn(ctx, threadID, text) {
+		handled, dispatch := h.tryRustTurn(ctx, threadID, text)
+		if handled {
 			return
 		}
-		if os.Getenv("VECTRABOT_ALLOW_SUPERCHARGE_CHAT") != "1" {
+		worker = dispatch
+		if !worker && os.Getenv("VECTRABOT_ALLOW_SUPERCHARGE_CHAT") != "1" {
 			h.finishTurn(threadID, nil, "", errors.New("Vectra chat engine is unavailable; this workspace is not configured for normal chat"))
 			return
 		}
@@ -703,6 +705,10 @@ func (h *botHub) runTurn(threadID, text string) {
 		}
 		thread.Primed = true
 		_ = h.store.saveLocked()
+	}
+	if worker {
+		contextBlock := workerConversationContext(h.store.messagesLocked(threadID))
+		blocks = append(blocks, map[string]any{"type": "text", "text": contextBlock})
 	}
 	blocks = append(blocks, map[string]any{"type": "text", "text": text})
 	sessionID := live.sessionID
