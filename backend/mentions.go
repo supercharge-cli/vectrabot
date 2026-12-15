@@ -101,15 +101,35 @@ func (h *botHub) collaborativeTurn(ctx context.Context, in rustChatInput, system
 		if len(peers) == 0 {
 			return "", fmt.Errorf("Vectra could not find the requested specialist")
 		}
-		return h.consult(ctx, in, system, source, name, peers, q)
+		return h.consult(ctx, in, system, name, peers, q)
 	}
-	return h.consult(ctx, in, system, source, name, peers, in.Message)
+	return h.consult(ctx, in, system, name, peers, in.Message)
 }
 
-func (h *botHub) consult(ctx context.Context, in rustChatInput, system, source, name string, peers []mention, question string) (string, error) {
+func (h *botHub) consult(ctx context.Context, in rustChatInput, system, name string, peers []mention, question string) (string, error) {
 	question = privateValue.ReplaceAllString(question, "[redacted]")
 	if len(peers) > 4 {
 		return "", fmt.Errorf("mention up to four bots per message")
+	}
+	h.store.mu.Lock()
+	if h.store.threads[in.Thread] == nil {
+		h.store.mu.Unlock()
+		return "", context.Canceled
+	}
+	history := h.store.messagesLocked(in.Thread)
+	// Avoid including messages that arrived after the active request.
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role == "user" && history[i].Text == in.Message {
+			history = history[:i]
+			break
+		}
+	}
+	recent := tailUTF8(workerConversationContext(history), 3200)
+	h.store.mu.Unlock()
+	if len(question)+len(recent)+80 <= rustChatMaxMessage {
+		recent = "Earlier conversation (context only):\n" + recent + "\n\nQuestion:\n"
+	} else {
+		recent = ""
 	}
 	for _, m := range peers {
 		if ctx.Err() != nil {
@@ -117,7 +137,7 @@ func (h *botHub) consult(ctx context.Context, in rustChatInput, system, source, 
 		}
 		key := fmt.Sprintf("peer_%x", sha256.Sum256([]byte(in.Thread+"\x00"+m.ID)))[:45]
 		prompt := "You are " + m.Name + " advising " + name + " in this workspace." + botProfileDetails(&m.profile) + "\nAnswer the question directly and briefly. You cannot execute tools, authorize actions or delegate. Do not claim to have performed work."
-		reply, err := h.completeRustTurn(ctx, rustChatInput{Agent: key, Thread: key, Model: m.profile.Settings.Model, Message: question}, prompt)
+		reply, err := h.completeRustTurn(ctx, rustChatInput{Agent: key, Thread: key, Model: m.profile.Settings.Model, Message: recent + question}, prompt)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}

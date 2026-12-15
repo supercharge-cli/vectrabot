@@ -83,6 +83,7 @@ class BotsScreensTest {
                     path.startsWith("/api/threads/t9/messages") -> planThread
                     path.startsWith("/api/threads/t1/open") -> JSONObject(messages).getJSONObject("session").toString()
                     path.startsWith("/api/threads/t9/open") -> JSONObject(planThread).getJSONObject("session").toString()
+                    path.startsWith("/api/mentions") -> """{"items":[{"id":"b2","name":"Code Review","label":"@{Code Review}","kind":"Bot"},{"id":"r1","name":"Morning check","label":"@{Morning check}","kind":"Routine"},{"id":"p1","name":"Echo MCP","label":"@{Echo MCP}","kind":"Plugin"}]}"""
                     path.startsWith("/api/routines") -> """{"routines":[{"id":"r1","name":"Morning check","prompt":"Summarize overnight alerts","botId":"b1","enabled":true,"schedule":{"type":"daily","time":"09:00"},"nextRunAt":${now + 3_600_000}}]}"""
                     path.startsWith("/api/bots/b1/files") -> """{"files":[{"name":"brief.md","size":2048}]}"""
                     path.startsWith("/api/providers") -> """{"configured":true,"providerId":"mistral","modelId":"mistral-medium-latest","hasApiKey":true,"oauth":{},"providers":[{"id":"mistral-auth","name":"Mistral Auth","description":"Sign in with your Mistral account","authMethods":["browser"]},{"id":"nous","name":"Nous Research","description":"Device sign-in","authMethods":["device"]},{"id":"openai","name":"OpenAI","authMethods":["api_key"]},{"id":"anthropic","name":"Anthropic","authMethods":["api_key"]},{"id":"mistral","name":"Mistral","authMethods":["api_key"],"baseUrl":"https://api.mistral.ai/v1"},{"id":"ollama","name":"Ollama","description":"Local models","authMethods":["none","api_key"]}]}"""
@@ -166,6 +167,19 @@ class BotsScreensTest {
         compose.waitUntil(5_000) { requests.any { it.first == "/api/threads/t1/respond" } }
         val body = JSONObject(requests.first { it.first == "/api/threads/t1/respond" }.second)
         assertEquals("q1", body.getString("requestId")); assertEquals("allow-once", body.getJSONObject("answer").getString("optionId"))
+    }
+
+    @Test fun mentionPalettePostsSelectedBot() {
+        val st = state(); st.select(st.bots[0])
+        compose.setContent { VectraTheme { Box(Modifier.fillMaxSize().background(Vx.bg)) { BotChatPane(st, onProviders = {}, onNotice = {}) } } }
+        compose.onNodeWithTag("chat-input").performTextInput("Ask @")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Code Review").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Morning check").assertIsDisplayed()
+        compose.onNodeWithText("Echo MCP").assertIsDisplayed()
+        compose.onNodeWithText("Code Review").performClick()
+        compose.onNodeWithTag("send").performClick()
+        compose.waitUntil(5_000) { requests.any { it.first == "/api/bots/b1/messages" } }
+        assertEquals("Ask @{Code Review}", JSONObject(requests.first { it.first == "/api/bots/b1/messages" }.second).getString("text"))
     }
 
     @Test fun slashPaletteComesFromTheAgentAndSendPosts() {

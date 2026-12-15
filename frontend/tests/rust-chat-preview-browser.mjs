@@ -13,6 +13,17 @@ const waitFor = async (get) => { for (let i=0;i<80;i++) { const value=get(); if 
 try {
   await waitFor(()=>window.__openWorkspace);
   await window.__openWorkspace({id:"fixture",name:"Local test"});
+  const draft=document.querySelector("#chat-prompt");
+  draft.value="Consult @";
+  draft.dispatchEvent(new Event("input"));
+  await waitFor(()=>document.querySelectorAll("#palette button").length===3);
+  draft.value="Consult @rev";
+  draft.dispatchEvent(new Event("input"));
+  if(document.querySelectorAll("#palette button").length!==1) throw Error("mention filtering");
+  draft.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
+  if(draft.value!=="Consult @{Code Review} ") throw Error("mention insertion");
+  draft.value="";
+  draft.dispatchEvent(new Event("input"));
   const launcher=await waitFor(()=>Array.from(document.querySelectorAll("#composer-foot button")).find(b=>b.textContent==="Rust preview"));
   launcher.click();
   const dialog=document.querySelector("dialog[open]");
@@ -46,6 +57,7 @@ const server=createServer(async(req,res)=>{
   const json=(body,status=200)=>{res.writeHead(status,{"content-type":"application/json"});res.end(JSON.stringify(body));};
   if(route==="/api/instances/fixture/attach") return json({url:base, token:"fixture-credential-only"});
   if(route==="/api/bots") return json({bots:[{id:"fixture",name:"Fixture",main:true,threadId:"trial",tasks:[{threadId:"trial",title:"Local preview"}]}]});
+  if(route==="/api/mentions") return json({items:["Code Review","Daily check","GitHub"].map((name,i)=>({id:String(i),kind:["Bot","Routine","Plugin"][i],name,label:"@{"+name+"}"}))});
   if(route==="/api/events") return res.writeHead(204).end();
   if(route.endsWith("/computer/handoff")) return json({ok:true,handoff:true});
   if(route.endsWith("/computer/vnc-ticket")) return json({wsUrl:base.replace("http:","ws:")+"/fixture"});

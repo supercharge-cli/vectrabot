@@ -389,6 +389,11 @@ internal class BotsClient(
         }
     }
 
+    data class Mention(val id: String, val kind: String, val name: String, val label: String)
+    fun mentions(): List<Mention> = call("GET", "/api/mentions").optJSONArray("items").mapObjects {
+        Mention(it.str("id"), it.str("kind"), it.str("name"), it.str("label"))
+    }
+
     fun routines(): List<Routine> = call("GET", "/api/routines").optJSONArray("routines").mapObjects(::parseRoutine)
     fun createRoutine(name: String, prompt: String, botId: String, type: String, time: String, everyMinutes: Int): Routine {
         val schedule = JSONObject().put("type", type)

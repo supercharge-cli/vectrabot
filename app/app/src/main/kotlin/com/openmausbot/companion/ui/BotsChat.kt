@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -288,6 +290,9 @@ private fun MessageView(
             }
             "tool", "thought", "todo", "changes" -> Unit
             "request" -> m.request?.let { RequestCardView(it, onRespond) }
+            "consultation" -> Collapsible(m.text.substringBefore('\n'), Icons.Default.Info) {
+                Text(m.text.substringAfter('\n'), color = Vx.text, fontSize = 14.sp)
+            }
             "notice" -> NoticeView(m, last, onRetry = { lastUserText?.let(onRetry) }, onProviders = onProviders)
             else -> Text(m.text, color = Vx.text2)
         }
@@ -649,14 +654,48 @@ private fun answerLabel(r: AgentRequest): String {
 
 @Composable
 private fun Composer(state: BotsState, session: SessionInfo, onSend: (String) -> Unit, onStop: () -> Unit, onOption: (String, String) -> Unit) {
-    var draft by rememberSaveable(state.threadId) { mutableStateOf("") }
+    var field by rememberSaveable(state.threadId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    val draft = field.text
+    val cursor = field.selection.start
+    val prefix = draft.take(cursor)
+    val at = prefix.lastIndexOf('@')
+    val query = if (at >= 0 && (at == 0 || prefix[at - 1].isWhitespace()) && field.selection.collapsed)
+        prefix.substring(at + 1).takeIf { it.none { ch -> ch in "{}\n" } && it.length <= 80 } else null
+    var mentions by remember(state.threadId) { mutableStateOf(emptyList<BotsClient.Mention>()) }
+    var failed by remember(state.threadId) { mutableStateOf(false) }
+    LaunchedEffect(state.threadId, query != null) {
+        if (query != null) {
+            failed = false
+            try { mentions = withContext(Dispatchers.IO) { state.client.mentions() } }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { failed = true; mentions = emptyList() }
+        }
+    }
     val slash = draft.startsWith("/") && ' ' !in draft
     val commands = if (slash) session.commands.filter { it.name.startsWith(draft.drop(1), ignoreCase = true) }.take(8) else emptyList()
     Column(Modifier.fillMaxWidth().background(Vx.bg).padding(start = 12.dp, end = 12.dp, bottom = 10.dp, top = 4.dp)) {
+        if (query != null) {
+            val rows = mentions.filter { (it.kind != "Bot" || it.id != state.botId) &&
+                (it.name.contains(query, true) || it.kind.contains(query, true)) }
+            Column(Modifier.fillMaxWidth().padding(bottom = 6.dp).heightIn(max = 220.dp).clip(Vx.card)
+                .background(Vx.raised).border(1.dp, Vx.line2, Vx.card).verticalScroll(rememberScrollState()).testTag("mention-palette")) {
+                if (failed) Text("Couldn’t load workspace mentions", color = Vx.text3, modifier = Modifier.padding(12.dp))
+                rows.forEach { item ->
+                    Row(Modifier.fillMaxWidth().clickable {
+                        val insert = item.label + " "
+                        field = TextFieldValue(draft.replaceRange(at, cursor, insert), TextRange(at + insert.length))
+                    }.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("@", color = Vx.accentHi, modifier = Modifier.padding(end = 10.dp))
+                        Text(item.label.drop(2).dropLast(1), color = Vx.text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.kind, color = Vx.text3, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
         AnimatedVisibility(commands.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(Vx.card).background(Vx.raised).border(1.dp, Vx.line2, Vx.card).padding(4.dp).testTag("slash-palette")) {
                 commands.forEach { c ->
-                    Row(Modifier.fillMaxWidth().clip(Vx.small).clickable { draft = "/${c.name} " }.padding(horizontal = 10.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth().clip(Vx.small).clickable { field = TextFieldValue("/${c.name} ", TextRange(c.name.length + 2)) }.padding(horizontal = 10.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("/${c.name}", color = Vx.text, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                         Text(c.description, color = Vx.text3, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -665,15 +704,15 @@ private fun Composer(state: BotsState, session: SessionInfo, onSend: (String) ->
         }
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Vx.raised).border(1.dp, Vx.line2, RoundedCornerShape(24.dp)).padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.Bottom) {
             BasicTextField(
-                draft, { draft = it },
+                field, { field = it },
                 modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp).heightIn(min = 20.dp, max = 140.dp).testTag("chat-input"),
                 textStyle = TextStyle(color = Vx.text, fontSize = 15.sp, lineHeight = 20.sp),
                 cursorBrush = SolidColor(Vx.accentHi),
-                decorationBox = { inner -> Box { if (draft.isEmpty()) Text("Message the bot, or / for commands", color = Vx.text3, fontSize = 15.sp, maxLines = 1); inner() } },
+                decorationBox = { inner -> Box { if (draft.isEmpty()) Text("Message, @ mention, or / command", color = Vx.text3, fontSize = 15.sp, maxLines = 1); inner() } },
             )
             val canSend = draft.isNotBlank()
             if (session.busy && !canSend) RoundIcon(Icons.Default.Close, "Stop", Vx.text, Vx.raised2, Modifier.testTag("stop")) { onStop() }
-            else RoundIcon(Icons.Default.Send, "Send", Color.White, if (canSend) Vx.accent else Vx.raised2, Modifier.testTag("send"), enabled = canSend) { onSend(draft.trim()); draft = "" }
+            else RoundIcon(Icons.Default.Send, "Send", Color.White, if (canSend) Vx.accent else Vx.raised2, Modifier.testTag("send"), enabled = canSend) { onSend(draft.trim()); field = TextFieldValue("") }
         }
         val opts = session.options.filterNot { it.id == "context_window" }
         if (opts.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 6.dp, start = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
