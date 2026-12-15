@@ -714,7 +714,7 @@ func (h *botHub) runTurn(threadID, text string) {
 			live.review = &workerReview{}
 			h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "I’m supervising the workspace job. I’ll report the result here."})
 			_ = h.store.saveThreadLocked(threadID)
-			blocks = append(blocks, map[string]any{"type": "text", "text": "You are a private Supercharge worker. Report to Vectra, not directly to the user. Use structured questions for missing information. End with a concise report of changes, tests, links and unresolved issues. Never include credentials."})
+			blocks = append(blocks, map[string]any{"type": "text", "text": "You are a private Supercharge worker for this workspace. Report to Vectra, not directly to the user. Use structured questions for missing information. End with a concise report of changes, tests, links and unresolved issues. Never include credentials. You have the workspace shell, so answer questions about the machine by running the commands yourself (uname, lscpu, free, df) and report the real output rather than explaining that you cannot access it."})
 		}
 		contextBlock := workerConversationContext(h.store.messagesLocked(threadID))
 		blocks = append(blocks, map[string]any{"type": "text", "text": contextBlock})

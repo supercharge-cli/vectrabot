@@ -25,6 +25,8 @@ const state = {
 // Last page of each thread, kept on this PC so a thread paints before the
 // sandbox answers. The live page replaces it.
 const CHAT_CACHE = "vb.chats.v1";
+/** clientIDs sent from this window that the host has not echoed back yet. */
+const pending = new Map();
 function chatBook() {
   try { return JSON.parse(localStorage.getItem(CHAT_CACHE) || "{}"); } catch { return {}; }
 }
@@ -676,6 +678,7 @@ function upsertMessage(threadId, m) {
   const i = list.findIndex((x) => x.id === m.id);
   if (i >= 0) list[i] = m; else list.push(m);
   saveChatSoon(threadId);
+  if (m.clientId) pending.delete(m.clientId);
   if (threadId !== state.threadId) return;
   if (m.kind === "tool" || m.kind === "thought" || m.kind === "todo" || m.kind === "changes") {
     document.getElementById("m-" + m.id)?.remove();
@@ -731,9 +734,15 @@ function renderWorking() {
   $$(".msg.agent .caret").forEach((c) => c.remove());
   if (busy && last?.kind === "text" && last.role === "bot") { const el = document.getElementById("m-" + last.id); const body = el?.querySelector(".body"); if (body) body.innerHTML = markdown(last.text, { streaming: true }); }
 }
+/** Delivery receipt under a user bubble: sending, sent, or seen by the bot. */
+function receiptFor(m, list, i) {
+  if (m.clientId && pending.has(m.clientId)) return h("span", { class: "receipt" }, "Sending…");
+  const seen = list.slice(i + 1).some((row) => row.role !== "user");
+  return h("span", { class: "receipt" + (seen ? " seen" : "") }, seen ? "Seen" : "Sent");
+}
 function renderMessage(m, list, i) {
   const wrap = (cls, ...kids) => h("div", { class: "msg " + cls, id: "m-" + m.id }, ...kids);
-  if (m.role === "user") return wrap("user", h("div", { class: "user-col" }, h("div", { class: "bubble" }, m.text), h("div", { class: "meta-line" }, clock(m.at))));
+  if (m.role === "user") return wrap("user", h("div", { class: "user-col" }, h("div", { class: "bubble" }, m.text), h("div", { class: "meta-line" }, clock(m.at), receiptFor(m, list, i))));
   switch (m.kind) {
     case "text": {
       const shots = [];
@@ -1085,10 +1094,11 @@ $("#chat-form").onsubmit = async (e) => {
   e.preventDefault();
   const text = prompt.value.trim(); const bot = currentBot(); if (!text || !bot || !state.threadId) return;
   prompt.value = ""; updateComposer(); $("#palette").hidden = true;
+  const clientId = crypto.randomUUID();
+  pending.set(clientId, Date.now());
   try {
-    const out = await api(`/api/bots/${enc(bot.id)}/messages`, "POST", { text, threadId: state.threadId });
-    if (out.queued) toast("Queued. It runs when this turn ends.");
-  } catch (err) { prompt.value = text; updateComposer(); wsError(err.message); }
+    await api(`/api/bots/${enc(bot.id)}/messages`, "POST", { text, threadId: state.threadId, clientId });
+  } catch (err) { pending.delete(clientId); prompt.value = text; updateComposer(); wsError(err.message); }
   prompt.focus();
 };
 // Session options (model, permissions, context window, reasoning effort) come
