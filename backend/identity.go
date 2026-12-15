@@ -173,6 +173,7 @@ func validEmoji(v string) bool {
 }
 
 var errMainBot = errors.New("this is your main bot; it can be renamed and restyled but not deleted")
+var errLastBot = errors.New("keep at least one bot")
 
 func registerAvatarRoutes(guard func(string, http.HandlerFunc), h *botHub) {
 	guard("PUT /api/bots/{id}/avatar", func(w http.ResponseWriter, r *http.Request) {

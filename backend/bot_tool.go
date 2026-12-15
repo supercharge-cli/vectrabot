@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -54,33 +55,49 @@ func (h *botHub) serveToolBots(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		h.store.mu.Lock()
 		defer h.store.mu.Unlock()
-		var bots []map[string]string
+		var bots []map[string]any
 		for _, b := range h.store.bots {
-			bots = append(bots, map[string]string{"id": b.ID, "name": b.Name, "instructions": b.Instructions})
+			bots = append(bots, map[string]any{"id": b.ID, "name": b.Name, "title": b.Title, "instructions": b.Instructions, "main": b.Main})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"bots": bots})
+		return
+	}
+	if r.Method == http.MethodDelete {
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		reason, code := h.deleteBotForTool(id)
+		if code != http.StatusOK {
+			writeJSON(w, code, map[string]string{"error": reason})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 		return
 	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
-	var body struct {
-		Name         string `json:"name"`
-		Instructions string `json:"instructions"`
+	// Query parameters keep the shell helper free of a JSON encoder, which the
+	// sandbox image does not ship. A JSON body still works for other callers.
+	name, instructions := strings.TrimSpace(r.URL.Query().Get("name")), r.URL.Query().Get("instructions")
+	if name == "" {
+		var body struct {
+			Name         string `json:"name"`
+			Instructions string `json:"instructions"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+		name, instructions = strings.TrimSpace(body.Name), body.Instructions
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-		return
-	}
-	name := strings.TrimSpace(body.Name)
 	if name == "" || len(name) > 80 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name must be 1–80 characters"})
 		return
 	}
 	h.store.mu.Lock()
-	bot := h.store.createLocked(name, body.Instructions, "")
+	bot := h.store.createLocked(name, instructions, "")
 	bot.Settings.PermissionMode = "always-approve"
+	bot.Settings.Model = configuredDefaultModel()
 	err = h.store.saveLocked()
 	id, botName := bot.ID, bot.Name
 	h.store.mu.Unlock()
@@ -88,12 +105,51 @@ func (h *botHub) serveToolBots(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not save the bot"})
 		return
 	}
-	h.events.publish("bots", map[string]any{"botId": id})
+	h.publishBot(id)
 	writeJSON(w, http.StatusOK, map[string]any{"bot": map[string]string{"id": id, "name": botName}})
 }
 
-// installVectraBot writes a command Chief can run to create or list bots.
-// The command reads the tool token itself, so the chat never has to print it.
+// deleteBotForTool removes a bot by id or exact name and reports a status the
+// calling agent can read back.
+func (h *botHub) deleteBotForTool(id string) (string, int) {
+	h.store.mu.Lock()
+	if id == "" {
+		h.store.mu.Unlock()
+		return "id or name required", http.StatusBadRequest
+	}
+	bot := h.store.botLocked(id)
+	if bot == nil {
+		for _, b := range h.store.bots {
+			if strings.EqualFold(b.Name, id) {
+				bot = b
+				break
+			}
+		}
+	}
+	if bot == nil {
+		h.store.mu.Unlock()
+		return "no bot named " + id, http.StatusNotFound
+	}
+	target := bot.ID
+	err := h.store.deleteLocked(target)
+	h.store.mu.Unlock()
+	switch {
+	case errors.Is(err, errMainBot), errors.Is(err, errLastBot):
+		return err.Error(), http.StatusConflict
+	case err != nil:
+		return "could not delete the bot", http.StatusInternalServerError
+	}
+	h.stopBot(target)
+	if h.routines != nil {
+		h.routines.removeBot(target)
+	}
+	h.events.publish("bot.deleted", map[string]any{"botId": target})
+	return "", http.StatusOK
+}
+
+// installVectraBot writes a command Chief can run to create, list or delete
+// bots. The command reads the tool token itself, so the chat never has to
+// print it.
 func installVectraBot() (string, error) {
 	if _, err := ensureToolToken(); err != nil {
 		return "", err
@@ -105,9 +161,11 @@ func installVectraBot() (string, error) {
 	path := filepath.Join(dir, "vectra-bot")
 	script := "#!/bin/sh\nset -eu\nTOKEN=$(cat " + shellQuote(toolTokenPath()) + ")\nURL=http://127.0.0.1:8790/v1/bots/tool\n" +
 		"if [ \"${1:-}\" = list ]; then\n  curl -sS -H \"X-Vectrabot-Tool: $TOKEN\" \"$URL\"\n  exit 0\nfi\n" +
-		"if [ \"${1:-}\" != create ] || [ -z \"${2:-}\" ]; then\n  echo 'use: vectra-bot list | vectra-bot create \"Name\" \"What this bot does\"' >&2\n  exit 2\nfi\n" +
-		"BODY=$(printf '%s' \"$2\" | python3 -c 'import json,sys; print(json.dumps({\"name\":sys.stdin.read(),\"instructions\":sys.argv[1]}))' \"${3:-}\")\n" +
-		"curl -sS -H \"Content-Type: application/json\" -H \"X-Vectrabot-Tool: $TOKEN\" -d \"$BODY\" \"$URL\"\n"
+		"if [ \"${1:-}\" = delete ] || [ \"${1:-}\" = remove ]; then\n" +
+		"  if [ -z \"${2:-}\" ]; then echo 'use: vectra-bot delete \"Name or id\"' >&2; exit 2; fi\n" +
+		"  curl -sS -X DELETE -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"id=$2\" -G \"$URL\"\n  exit 0\nfi\n" +
+		"if [ \"${1:-}\" != create ] || [ -z \"${2:-}\" ]; then\n  echo 'use: vectra-bot list | vectra-bot create \"Name\" \"What this bot does\" | vectra-bot delete \"Name\"' >&2\n  exit 2\nfi\n" +
+		"curl -sS -X POST -G -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"name=$2\" --data-urlencode \"instructions=${3:-}\" \"$URL\"\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		return "", err
 	}

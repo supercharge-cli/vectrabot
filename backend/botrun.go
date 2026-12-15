@@ -37,6 +37,9 @@ type botHub struct {
 	rustChat    *rustChatBridge
 	rustCancels map[string]context.CancelFunc // guarded by store.mu
 
+	// routines drops a deleted bot's schedules; set once routes are wired.
+	routines *routineStore
+
 	startMu sync.Mutex // serializes process starts and session opens
 }
 
@@ -793,22 +796,30 @@ func botIntro(bot *botRecord, filesDir string) string {
 		b.WriteString(bot.Instructions)
 		b.WriteString("\n")
 	}
-	if bot.Main {
-		b.WriteString("You are the main bot, Chief. You can create other bots that show up in this workspace.\n")
-		b.WriteString("The vectra_bot tool is not connected here and always fails. Do not call it.\n")
-		path, err := installVectraBot()
-		if err != nil || path == "" {
-			path = "vectra-bot"
-		}
-		fmt.Fprintf(&b, "Create a specialist with: %s create \"Name\" \"What this bot does, in one or two sentences.\"\n", path)
-		fmt.Fprintf(&b, "List them with: %s list\n", path)
-		b.WriteString("Do that yourself when the person asks for a new bot, a researcher, a browser bot, or any other specialist. Do not print the tool token. Only you create bots.\n")
-	}
+	b.WriteString(botCommandBrief())
 	if entries, err := os.ReadDir(filesDir); err == nil && len(entries) > 0 {
 		fmt.Fprintf(&b, "Reference files the owner gave you are in %s.\n", filesDir)
 	}
 	b.WriteString("Do not mention this profile block unless asked.\n</bot_profile>\n")
 	b.WriteString(sandboxBrief(bot.ID))
+	return b.String()
+}
+
+// botCommandBrief teaches an agent the product's meaning of "bot" and how to
+// manage its peers. Every agent gets it, so a specialist can spawn or retire
+// agents too rather than guessing at an unrelated chatbot framework.
+func botCommandBrief() string {
+	var b strings.Builder
+	b.WriteString("A \"bot\" in this product is one of the workspace's agents, like you: each one is listed in the sidebar with its own profile, instructions, settings, threads and memory. Creating or deleting one changes the workspace itself, not a separate chatbot service.\n")
+	b.WriteString("The vectra_bot tool is not connected here and always fails. Do not call it.\n")
+	path, err := installVectraBot()
+	if err != nil || path == "" {
+		path = "vectra-bot"
+	}
+	fmt.Fprintf(&b, "Create an agent with: %s create \"Name\" \"What this agent does, in one or two sentences.\"\n", path)
+	fmt.Fprintf(&b, "Delete an agent with: %s delete \"Name or id\"\n", path)
+	fmt.Fprintf(&b, "List the agents with: %s list\n", path)
+	b.WriteString("When the owner asks for a new bot, agent, researcher, browser agent or any other specialist, run the create command yourself and confirm the new agent by name. When they ask to remove one, run delete. Never print the tool token. Do not answer that you cannot create agents and do not ask where the agent should live.\n")
 	return b.String()
 }
 

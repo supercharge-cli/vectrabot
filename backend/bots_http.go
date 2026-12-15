@@ -203,6 +203,7 @@ func applyBotInput(b *botRecord, in botInput) error {
 }
 
 func registerBotRoutes(guard func(string, http.HandlerFunc), h *botHub, routines *routineStore, providers *providerControl) {
+	h.routines = routines
 	guard("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "sandbox-host", "api": 1})
 	})
@@ -304,43 +305,24 @@ func registerBotRoutes(guard func(string, http.HandlerFunc), h *botHub, routines
 	guard("DELETE /api/bots/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		h.store.mu.Lock()
-		if b := h.store.botLocked(id); b != nil && b.Main {
-			h.store.mu.Unlock()
-			writeJSON(w, http.StatusConflict, map[string]string{"error": b.Name + ": " + errMainBot.Error()})
-			return
-		}
-		if len(h.store.bots) <= 1 {
-			h.store.mu.Unlock()
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "keep at least one bot"})
-			return
-		}
-		idx := -1
-		for i, b := range h.store.bots {
-			if b.ID == id {
-				idx = i
-			}
-		}
-		if idx < 0 {
-			h.store.mu.Unlock()
-			notFound(w, "bot")
-			return
-		}
-		if gone := h.store.bots[idx]; gone.AvatarExt != "" {
-			_ = os.Remove(h.store.avatarPath(gone))
-		}
-		h.store.bots = append(h.store.bots[:idx], h.store.bots[idx+1:]...)
-		for tid, t := range h.store.threads {
-			if t.BotID == id {
-				delete(h.store.threads, tid)
-				delete(h.store.messages, tid)
-				_ = os.Remove(h.store.threadFile(tid))
-			}
-		}
-		_ = os.RemoveAll(h.store.botFilesDir(id))
-		_ = h.store.saveLocked()
+		err := h.store.deleteLocked(id)
 		h.store.mu.Unlock()
+		if err != nil {
+			status := http.StatusNotFound
+			msg := err.Error()
+			if errors.Is(err, errNotFound) {
+				msg = "bot not found"
+			}
+			if errors.Is(err, errMainBot) || errors.Is(err, errLastBot) {
+				status = http.StatusConflict
+			}
+			writeJSON(w, status, map[string]string{"error": msg})
+			return
+		}
 		h.stopBot(id)
-		routines.removeBot(id)
+		if h.routines != nil {
+			h.routines.removeBot(id)
+		}
 		h.events.publish("bot.deleted", map[string]any{"botId": id})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})

@@ -261,6 +261,39 @@ func (s *botStore) botLocked(id string) *botRecord {
 	return nil
 }
 
+// deleteLocked removes a bot with its threads, messages and files. The main
+// bot and the last remaining bot are kept.
+func (s *botStore) deleteLocked(id string) error {
+	idx := -1
+	for i, b := range s.bots {
+		if b.ID == id {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return errNotFound
+	}
+	if s.bots[idx].Main {
+		return errMainBot
+	}
+	if len(s.bots) <= 1 {
+		return errLastBot
+	}
+	if gone := s.bots[idx]; gone.AvatarExt != "" {
+		_ = os.Remove(s.avatarPath(gone))
+	}
+	s.bots = append(s.bots[:idx], s.bots[idx+1:]...)
+	for tid, t := range s.threads {
+		if t.BotID == id {
+			delete(s.threads, tid)
+			delete(s.messages, tid)
+			_ = os.Remove(s.threadFile(tid))
+		}
+	}
+	_ = os.RemoveAll(s.botFilesDir(id))
+	return s.saveLocked()
+}
+
 // threadsOfLocked lists a bot's threads, newest activity first, pinned on top.
 func (s *botStore) threadsOfLocked(botID string) []*threadRecord {
 	var out []*threadRecord
