@@ -708,6 +708,17 @@ func shortTitle(text string) string {
 }
 
 func (h *botHub) runTurn(threadID, text string) {
+	if lockPath := os.Getenv("VECTRABOT_UPDATE_LOCK"); lockPath != "" {
+		lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+		if err == nil {
+			defer lock.Close()
+			err = syscall.Flock(int(lock.Fd()), syscall.LOCK_SH)
+		}
+		if err != nil {
+			h.finishTurn(threadID, nil, "", errors.New("workspace update lock unavailable"))
+			return
+		}
+	}
 	ctx, cancelTurn := context.WithTimeout(context.Background(), botTurnTimeout())
 	defer cancelTurn()
 	h.publishTurn(threadID, true, "", "")

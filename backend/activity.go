@@ -9,6 +9,7 @@ import (
 // polls GET /v1/status and extends the sandbox's idle timeout while any of it
 // is running, so an open terminal or desktop is not paused under the user.
 type activity struct {
+	bots      *botHub
 	turns     atomic.Int64
 	terminals atomic.Int64
 	viewers   atomic.Int64
@@ -21,6 +22,11 @@ func (a *activity) track(counter *atomic.Int64) func() {
 
 func (a *activity) serveStatus(w http.ResponseWriter, _ *http.Request) {
 	turns, terminals, viewers := a.turns.Load(), a.terminals.Load(), a.viewers.Load()
+	if a.bots != nil {
+		a.bots.store.mu.Lock()
+		turns += int64(len(a.bots.turning))
+		a.bots.store.mu.Unlock()
+	}
 	tasks := []map[string]any{}
 	if terminals > 0 {
 		tasks = append(tasks, map[string]any{"id": "terminal", "status": "running", "count": terminals})
@@ -30,6 +36,7 @@ func (a *activity) serveStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":              true,
+		"runtimeUpdates":  1,
 		"engine":          "supercharge",
 		"turn":            map[string]any{"busy": turns > 0, "count": turns},
 		"backgroundTasks": tasks,
