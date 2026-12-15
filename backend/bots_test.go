@@ -70,6 +70,47 @@ func TestBotNormalChatFailsClosedWithoutVectraBridge(t *testing.T) {
 	}
 }
 
+func TestCreateBotPreservesCloudBotID(t *testing.T) {
+	e := newBotTestEnv(t)
+	code, out := e.do("POST", "/api/bots", `{"id":"cloud-agent_17","name":"Cloud agent","instructions":"Keep the cloud profile."}`)
+	if code != http.StatusOK {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	bot := out["bot"].(map[string]any)
+	if bot["id"] != "cloud-agent_17" || bot["name"] != "Cloud agent" || bot["instructions"] != "Keep the cloud profile." {
+		t.Fatalf("cloud bot identity/profile not preserved: %v", bot)
+	}
+	code, duplicate := e.do("POST", "/api/bots", `{"id":"cloud-agent_17","name":"Duplicate"}`)
+	if code != http.StatusConflict || duplicate["error"] == nil {
+		t.Fatalf("duplicate ID should conflict: %d %v", code, duplicate)
+	}
+}
+
+func TestBotMessageClientIDMakesRetriesIdempotent(t *testing.T) {
+	e := newBotTestEnv(t)
+	_, listing := e.do("GET", "/api/bots", "")
+	bot := listing["bots"].([]any)[0].(map[string]any)
+	id, thread := bot["id"].(string), bot["threadId"].(string)
+	body := `{"text":"hello once","threadId":"` + thread + `","clientId":"web-request-1"}`
+	for i := 0; i < 2; i++ {
+		code, out := e.do("POST", "/api/bots/"+id+"/messages", body)
+		if code != http.StatusOK || out["threadId"] != thread {
+			t.Fatalf("send %d: %d %v", i, code, out)
+		}
+	}
+	_, history := e.do("GET", "/api/threads/"+thread+"/messages", "")
+	count := 0
+	for _, raw := range history["messages"].([]any) {
+		msg := raw.(map[string]any)
+		if msg["clientId"] == "web-request-1" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected one persisted copy of retried message, got %d", count)
+	}
+}
+
 func (e *botTestEnv) do(method, path, body string) (int, map[string]any) {
 	e.t.Helper()
 	req, _ := http.NewRequest(method, e.srv.URL+path, strings.NewReader(body))

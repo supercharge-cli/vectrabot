@@ -25,15 +25,20 @@ type botHub struct {
 	root   string
 
 	// guarded by store.mu
-	runtimes map[string]*botRuntime // by bot id
-	live     map[string]*threadLive // by thread id
-	turning  map[string]bool        // threads with a turn in flight
-	queues   map[string][]string    // texts sent while a turn ran
+	runtimes map[string]*botRuntime     // by bot id
+	live     map[string]*threadLive     // by thread id
+	turning  map[string]bool            // threads with a turn in flight
+	queues   map[string][]queuedMessage // texts sent while a turn ran
 
 	rustChat    *rustChatBridge
 	rustCancels map[string]context.CancelFunc // guarded by store.mu
 
 	startMu sync.Mutex // serializes process starts and session opens
+}
+
+type queuedMessage struct {
+	text     string
+	clientID string
 }
 
 type botRuntime struct {
@@ -74,7 +79,7 @@ type threadLive struct {
 }
 
 func newBotHub(root string, store *botStore, events *eventHub) *botHub {
-	h := &botHub{store: store, events: events, root: root, runtimes: map[string]*botRuntime{}, live: map[string]*threadLive{}, turning: map[string]bool{}, queues: map[string][]string{}}
+	h := &botHub{store: store, events: events, root: root, runtimes: map[string]*botRuntime{}, live: map[string]*threadLive{}, turning: map[string]bool{}, queues: map[string][]queuedMessage{}}
 	if os.Getenv("VECTRABOT_RUST_NORMAL_CHAT") == "1" {
 		h.rustChat = newRustChatBridge(root)
 		h.rustCancels = make(map[string]context.CancelFunc)
@@ -610,6 +615,10 @@ func (h *botHub) flushLocked(threadID string, l *threadLive) {
 
 // send starts a turn, or queues the text when the thread is already busy.
 func (h *botHub) send(ctx context.Context, threadID, text string) (queued bool, err error) {
+	return h.sendWithClientID(ctx, threadID, text, "")
+}
+
+func (h *botHub) sendWithClientID(ctx context.Context, threadID, text, clientID string) (queued bool, err error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return false, errors.New("message required")
@@ -620,13 +629,27 @@ func (h *botHub) send(ctx context.Context, threadID, text string) (queued bool, 
 		h.store.mu.Unlock()
 		return false, errNotFound
 	}
+	if clientID != "" {
+		for _, existing := range h.store.messagesLocked(threadID) {
+			if existing.ClientID == clientID {
+				h.store.mu.Unlock()
+				return false, nil
+			}
+		}
+		for _, existing := range h.queues[threadID] {
+			if existing.clientID == clientID {
+				h.store.mu.Unlock()
+				return true, nil
+			}
+		}
+	}
 	if h.turning[threadID] {
-		h.queues[threadID] = append(h.queues[threadID], text)
+		h.queues[threadID] = append(h.queues[threadID], queuedMessage{text: text, clientID: clientID})
 		h.store.mu.Unlock()
 		h.publishSession(threadID)
 		return true, nil
 	}
-	h.appendLocked(threadID, &message{Role: "user", Kind: "text", Text: text})
+	h.appendLocked(threadID, &message{Role: "user", Kind: "text", Text: text, ClientID: clientID})
 	if thread.Title == "" {
 		thread.Title = shortTitle(text)
 	}
@@ -738,7 +761,7 @@ func botIntro(bot *botRecord, filesDir string) string {
 
 func (h *botHub) finishTurn(threadID string, live *threadLive, stopReason string, err error) {
 	h.store.mu.Lock()
-	var next string
+	var next queuedMessage
 	if live == nil {
 		live = h.live[threadID]
 	}
@@ -797,8 +820,8 @@ func (h *botHub) finishTurn(threadID string, live *threadLive, stopReason string
 	h.store.mu.Unlock()
 	h.publishTurn(threadID, false, stopReason, errText)
 	h.publishSession(threadID)
-	if next != "" {
-		_, _ = h.send(context.Background(), threadID, next)
+	if next.text != "" {
+		_, _ = h.sendWithClientID(context.Background(), threadID, next.text, next.clientID)
 	}
 }
 

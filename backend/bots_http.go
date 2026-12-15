@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -100,6 +101,7 @@ func notFound(w http.ResponseWriter, what string) {
 }
 
 type botInput struct {
+	ID             *string `json:"id"`
 	Name           *string `json:"name"`
 	Title          *string `json:"title"`
 	Description    *string `json:"description"`
@@ -115,10 +117,15 @@ type botInput struct {
 	GlyphSeed      *string `json:"glyphSeed"`
 }
 
+var regexpBotID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
 var permissionModes = map[string]bool{"ask": true, "auto": true, "always-approve": true}
 var sessionModes = map[string]bool{"default": true, "plan": true, "ask": true}
 
 func applyBotInput(b *botRecord, in botInput) error {
+	if in.ID != nil && strings.TrimSpace(*in.ID) != b.ID {
+		return errors.New("bot ID cannot be changed")
+	}
 	set := func(dst *string, src *string, max int) {
 		if src != nil {
 			v := strings.TrimSpace(*src)
@@ -222,7 +229,16 @@ func registerBotRoutes(guard func(string, http.HandlerFunc), h *botHub, routines
 		if in.Name != nil {
 			name = *in.Name
 		}
-		b := h.store.createLocked(name, "", "")
+		id := ""
+		if in.ID != nil {
+			id = strings.TrimSpace(*in.ID)
+			if !regexpBotID.MatchString(id) || h.store.botLocked(id) != nil {
+				h.store.mu.Unlock()
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "bot ID is invalid or already exists"})
+				return
+			}
+		}
+		b := h.store.createLocked(name, "", id)
 		if err := applyBotInput(b, in); err != nil {
 			h.store.bots = h.store.bots[:len(h.store.bots)-1]
 			delete(h.store.threads, b.ThreadID)
@@ -491,8 +507,13 @@ func registerBotRoutes(guard func(string, http.HandlerFunc), h *botHub, routines
 		var in struct {
 			Text     string `json:"text"`
 			ThreadID string `json:"threadId"`
+			ClientID string `json:"clientId"`
 		}
 		if !decodeBody(w, r, &in) {
+			return
+		}
+		if in.ClientID != "" && !regexpBotID.MatchString(in.ClientID) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid client message ID"})
 			return
 		}
 		h.store.mu.Lock()
@@ -512,7 +533,7 @@ func registerBotRoutes(guard func(string, http.HandlerFunc), h *botHub, routines
 			return
 		}
 		h.store.mu.Unlock()
-		queued, err := h.send(r.Context(), tid, in.Text)
+		queued, err := h.sendWithClientID(r.Context(), tid, in.Text, in.ClientID)
 		if err != nil {
 			writeTurnError(w, err)
 			return

@@ -135,6 +135,7 @@ type planEntry struct {
 
 type message struct {
 	ID       string       `json:"id"`
+	ClientID string       `json:"clientId,omitempty"`
 	ThreadID string       `json:"threadId"`
 	Role     string       `json:"role"` // user | bot
 	Kind     string       `json:"kind"` // text | thought | tool | request | todo | notice
