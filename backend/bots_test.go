@@ -233,7 +233,7 @@ func TestBotQuestionPlanPermissionAndCancel(t *testing.T) {
 	e.do("POST", "/api/bots/"+id+"/messages", `{"text":"slow"}`)
 	e.waitFor("working", textContains("working"))
 	if code, _ := e.do("POST", "/api/bots/"+id+"/messages", `{"text":"queued one"}`); code != 200 {
-		t.Fatal("queue failed")
+		t.Fatal("send during a turn failed")
 	}
 	e.do("POST", "/api/bots/"+id+"/interrupt", `{}`)
 	f := e.waitFor("cancelled", func(f map[string]any) bool { return turnDone(f) })
@@ -452,4 +452,34 @@ func TestProviderSaveReplacesBusyProcessAfterTurn(t *testing.T) {
 	if after := pid(); after == before {
 		t.Fatalf("process kept after a provider change: %s", after)
 	}
+}
+
+// A message sent while a turn runs must appear in the thread at once and must
+// never be reported as queued: Vectra sends directly, so the person sees their
+// words immediately and the reply follows the running turn.
+func TestSendingDuringATurnAppearsImmediatelyWithoutQueueing(t *testing.T) {
+	e := newBotTestEnv(t)
+	_, body := e.do("GET", "/api/bots", "")
+	bot := body["bots"].([]any)[0].(map[string]any)
+	id := bot["id"].(string)
+	tid := bot["threadId"].(string)
+	e.do("POST", "/api/bots/"+id+"/messages", `{"text":"slow"}`)
+	e.waitFor("working", textContains("working"))
+
+	code, out := e.do("POST", "/api/bots/"+id+"/messages", `{"text":"second","clientId":"c1"}`)
+	if code != 200 {
+		t.Fatalf("send failed: %d", code)
+	}
+	if queued, ok := out["queued"].(bool); ok && queued {
+		t.Fatal("a direct send must not be reported as queued")
+	}
+	e.waitFor("second message in thread", func(f map[string]any) bool {
+		m := messageFrame(f)
+		return m != nil && m["role"] == "user" && m["text"] == "second"
+	})
+	_, st := e.do("GET", "/api/threads/"+tid+"/session", "")
+	if _, present := st["queued"]; present {
+		t.Fatalf("session state must not expose a queue: %v", st)
+	}
+	e.do("POST", "/api/bots/"+id+"/interrupt", `{}`)
 }

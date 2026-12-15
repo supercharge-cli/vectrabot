@@ -762,6 +762,11 @@ function renderMessage(m, list, i) {
       return wrap("agent", bubble);
     }
     case "thought": return wrap("agent", h("details", { class: "thought" }, h("summary", { html: icon("chevron", "sm") + "Thinking" }), h("div", { class: "body" }, m.text)));
+    case "consultation": {
+      const [title, ...lines] = m.text.split("\n");
+      return wrap("agent", h("details", { class: "peer-chat" },
+        h("summary", {}, title), h("div", {}, lines.join("\n"))));
+    }
     case "notice": return wrap("agent" + (m.error ? " error" : ""), h("div", { class: "notice" + (m.error ? " error" : "") }, m.error ? h("span", { html: icon("alert", "sm") }) : null, h("span", { class: m.error ? "grow" : "" }, m.text),
       m.error && (i === list.length - 1 || m.action === "model" || m.action === "providers") ? noticeActions(m, list, i === list.length - 1) : null));
     case "tool": return wrap("agent card-msg", toolCard(m.tool));
@@ -1068,7 +1073,6 @@ function renderComposer() {
     parts.push(h("button", { class: "foot-opt", type: "button", "data-option": o.id, title: o.name || o.id, onclick: (e) => { e.stopPropagation(); openOptionMenu(o.id, e.currentTarget); } }, label, h("span", { html: icon("down", "sm") })));
   }
   if (!opts.length && s.models?.currentModelId) parts.push(h("span", {}, s.models.currentModelId));
-  if (s.queued) parts.push(h("span", {}, `${s.queued} queued`));
   parts.forEach((p, i) => { if (i) foot.append(h("span", { class: "sep" })); foot.append(p); });
   foot.append(h("span", { class: "grow" }), h("span", { class: "kbd-hint", html: "<kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>/</kbd> commands" }));
 }
@@ -1082,7 +1086,8 @@ function updateComposer() {
 prompt.addEventListener("input", updateComposer);
 prompt.addEventListener("keydown", (e) => {
   const pal = $("#palette");
-  if (!pal.hidden && ["ArrowDown", "ArrowUp", "Tab"].includes(e.key) || (!pal.hidden && e.key === "Enter" && !e.shiftKey && palette.items.length && prompt.value.trim().split(/\s/).length === 1)) {
+  if (e.isComposing) return;
+  if (!pal.hidden && palette.items.length && ["ArrowDown", "ArrowUp", "Tab"].includes(e.key) || (!pal.hidden && e.key === "Enter" && !e.shiftKey && palette.items.length && (palette.items[0].label || prompt.value.trim().split(/\s/).length === 1))) {
     e.preventDefault();
     if (e.key === "ArrowDown") palette.index = (palette.index + 1) % palette.items.length;
     else if (e.key === "ArrowUp") palette.index = (palette.index - 1 + palette.items.length) % palette.items.length;
@@ -1127,8 +1132,35 @@ $("#chat-stop").onclick = stopTurn;
 // slash commands come from the agent's available_commands_update
 const palette = { items: [], index: 0 };
 function commandList() { const c = sessionOf().commands; return Array.isArray(c) ? c : []; }
+let mentionRequest = null;
+function renderMentions(pal, keepIndex) {
+  const prefix = prompt.value.slice(0, prompt.selectionStart);
+  const match = prefix.match(/(?:^|\s)@([^@{}\n]{0,80})$/u);
+  if (!match || prompt.selectionStart !== prompt.selectionEnd) { mentionRequest = null; return false; }
+  const key = [state.ws?.id, state.threadId, state.botId].join("/");
+  if (mentionRequest?.key !== key) {
+    const request = mentionRequest = { key, items: [] };
+    api("/api/mentions").then(({ items }) => {
+      if (mentionRequest !== request) return;
+      request.items = items.filter(c => c.kind !== "Bot" || c.id !== state.botId);
+      renderPalette();
+    }).catch(() => { if (mentionRequest === request) { pal.hidden = false; pal.replaceChildren(h("div", {class:"empty"}, "Couldn’t load workspace mentions")); } });
+  }
+  const query = match[1].toLowerCase();
+  palette.items = mentionRequest.items.filter(c => [c.name,c.kind].some(value => value.toLowerCase().includes(query)));
+  if (!keepIndex) palette.index = 0;
+  pal.hidden = !palette.items.length;
+  pal.replaceChildren(...palette.items.map((c,i) => h("button", {
+    type:"button", class:i === palette.index ? "on" : "",
+    onmousedown:e => e.preventDefault(), onclick:() => pickCommand(c)
+  }, h("span",{class:"mention-mark"},"@"), h("span",{class:"grow"},c.label.slice(2,-1)), h("span",{class:"desc"},c.kind))));
+  pal.querySelector(".on")?.scrollIntoView({block:"nearest"});
+  return true;
+}
+prompt.addEventListener("click", () => renderPalette());
 function renderPalette(keepIndex = false) {
   const pal = $("#palette"); const v = prompt.value;
+  if (renderMentions(pal, keepIndex)) return;
   if (!v.startsWith("/") || v.includes("\n") || /\s/.test(v.trim().slice(1)) && v.trim().split(/\s/).length > 1) { pal.hidden = true; return; }
   const q = v.slice(1).toLowerCase();
   palette.items = commandList().filter((c) => c.name.toLowerCase().startsWith(q) || (q.length > 1 && c.name.toLowerCase().includes(q)));
@@ -1139,7 +1171,17 @@ function renderPalette(keepIndex = false) {
   pal.hidden = false;
   pal.querySelector(".on")?.scrollIntoView({ block: "nearest" });
 }
-function pickCommand(c) { prompt.value = "/" + c.name + (c.input ? " " : ""); $("#palette").hidden = true; updateComposer(); prompt.focus(); if (!c.input) $("#palette").hidden = true; }
+function pickCommand(c) {
+  if (c?.label) {
+    const end = prompt.selectionStart;
+    const start = prompt.value.slice(0,end).lastIndexOf("@");
+    if (start < 0) return;
+    prompt.setRangeText(c.label + " ", start, end, "end");
+    updateComposer();
+    prompt.focus();
+    return;
+  }
+  prompt.value = "/" + c.name + (c.input ? " " : ""); $("#palette").hidden = true; updateComposer(); prompt.focus(); if (!c.input) $("#palette").hidden = true; }
 // dictation
 const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recog = null;

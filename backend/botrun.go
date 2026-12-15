@@ -548,7 +548,7 @@ func (h *botHub) rememberOptionsLocked(threadID string, raw json.RawMessage) {
 
 // sessionState is what the apps show around the composer.
 func (h *botHub) sessionStateLocked(threadID string) map[string]any {
-	state := map[string]any{"threadId": threadID, "open": false, "busy": h.turning[threadID], "queued": len(h.queues[threadID])}
+	state := map[string]any{"threadId": threadID, "open": false, "busy": h.turning[threadID]}
 	t := h.store.threads[threadID]
 	if t != nil {
 		state["mode"] = t.Mode
@@ -677,15 +677,25 @@ func (h *botHub) sendWithClientID(ctx context.Context, threadID, text, clientID 
 		for _, existing := range h.queues[threadID] {
 			if existing.clientID == clientID {
 				h.store.mu.Unlock()
-				return true, nil
+				return false, nil
 			}
 		}
 	}
 	if h.turning[threadID] {
+		// Vectra sends directly: the text joins the thread now, and its reply
+		// follows the running turn. One session per thread still serializes
+		// the agent work, but nothing waits in a queue the person can see.
+		botID := thread.BotID
+		h.appendLocked(threadID, &message{Role: "user", Kind: "text", Text: text, ClientID: clientID})
+		if thread.Title == "" {
+			thread.Title = shortTitle(text)
+			_ = h.store.saveLocked()
+		}
+		_ = h.store.saveThreadLocked(threadID)
 		h.queues[threadID] = append(h.queues[threadID], queuedMessage{text: text, clientID: clientID})
 		h.store.mu.Unlock()
-		h.publishSession(threadID)
-		return true, nil
+		h.publishBot(botID)
+		return false, nil
 	}
 	h.appendLocked(threadID, &message{Role: "user", Kind: "text", Text: text, ClientID: clientID})
 	if thread.Title == "" {
@@ -900,8 +910,21 @@ func (h *botHub) finishTurn(threadID string, live *threadLive, stopReason string
 	h.publishTurn(threadID, false, stopReason, errText)
 	h.publishSession(threadID)
 	if next.text != "" {
-		_, _ = h.sendWithClientID(context.Background(), threadID, next.text, next.clientID)
+		// The text was already appended when it arrived; only run its turn.
+		h.runQueued(threadID, next)
 	}
+}
+
+// runQueued starts the turn for a message that arrived during a running turn.
+func (h *botHub) runQueued(threadID string, next queuedMessage) {
+	h.store.mu.Lock()
+	if h.store.threads[threadID] == nil || h.turning[threadID] {
+		h.store.mu.Unlock()
+		return
+	}
+	h.turning[threadID] = true
+	h.store.mu.Unlock()
+	go h.runTurn(threadID, next.text)
 }
 
 func (h *botHub) publishTurn(threadID string, busy bool, stopReason, errText string) {

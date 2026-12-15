@@ -204,6 +204,7 @@ func applyBotInput(b *botRecord, in botInput) error {
 
 func registerBotRoutes(guard func(string, http.HandlerFunc), h *botHub, routines *routineStore, providers *providerControl) {
 	h.routines = routines
+	guard("GET /api/mentions", h.serveMentions)
 	guard("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "sandbox-host", "api": 1})
 	})
