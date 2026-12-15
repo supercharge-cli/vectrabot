@@ -675,10 +675,9 @@ private fun Composer(state: BotsState, session: SessionInfo, onSend: (String) ->
             if (session.busy && !canSend) RoundIcon(Icons.Default.Close, "Stop", Vx.text, Vx.raised2, Modifier.testTag("stop")) { onStop() }
             else RoundIcon(Icons.Default.Send, "Send", Color.White, if (canSend) Vx.accent else Vx.raised2, Modifier.testTag("send"), enabled = canSend) { onSend(draft.trim()); draft = "" }
         }
-        val opts = session.options
-        if (opts.isNotEmpty() || session.maxTokens > 0) Row(Modifier.fillMaxWidth().padding(top = 6.dp, start = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        val opts = session.options.filterNot { it.id == "context_window" }
+        if (opts.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 6.dp, start = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             opts.forEach { o -> OptionChip(o, onOption) }
-            if (session.maxTokens > 0) Text("${(100 * session.usedTokens / session.maxTokens)}% context", color = Vx.text3, fontSize = 11.sp)
         }
     }
 }

@@ -184,6 +184,34 @@ func managedBlock(p providerSetup, withDefault bool) string {
 	return strings.Join(lines, "\n")
 }
 
+// configuredDefaultModel reads `[models] default` from the CLI config, which is
+// the model a provider setup chose. Empty when the file or key is absent.
+func configuredDefaultModel() string {
+	data, err := os.ReadFile(superchargeConfigPath())
+	if err != nil {
+		return ""
+	}
+	inModels := false
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if modelsTable.MatchString(trimmed) {
+			inModels = true
+			continue
+		}
+		if !inModels {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "[") {
+			return ""
+		}
+		if rest, ok := strings.CutPrefix(trimmed, "default"); ok {
+			rest = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rest), "="))
+			return strings.Trim(rest, "\"'")
+		}
+	}
+	return ""
+}
+
 // cliOwnerPath marks that the provider was last chosen through the CLI's own
 // setup (the apps' Providers screen) rather than the cloud settings.
 func cliOwnerPath() string { return superchargeConfigPath() + ".vectra-cli-owned" }

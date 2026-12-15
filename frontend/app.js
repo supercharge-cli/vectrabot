@@ -1060,12 +1060,14 @@ function renderComposer() {
   }
   for (const o of opts) {
     if (o.type && o.type !== "select") continue;
+    // Vectra sizes its own context window, so the composer leaves that control
+    // out; it stays available under provider settings.
+    if (o.id === "context_window") continue;
     const cur = (o.options || []).find((x) => x.value === o.currentValue);
-    const label = o.id === "permission_mode" ? ({ ask: "Ask before edits", auto: "Auto", "always-approve": "Always approve" }[o.currentValue] || cur?.name) : o.id === "context_window" ? (o.currentValue === "auto" ? "Context auto" : `Context ${cur?.name || o.currentValue}`) : (cur?.name || o.currentValue);
+    const label = o.id === "permission_mode" ? ({ ask: "Ask before edits", auto: "Auto", "always-approve": "Always approve" }[o.currentValue] || cur?.name) : (cur?.name || o.currentValue);
     parts.push(h("button", { class: "foot-opt", type: "button", "data-option": o.id, title: o.name || o.id, onclick: (e) => { e.stopPropagation(); openOptionMenu(o.id, e.currentTarget); } }, label, h("span", { html: icon("down", "sm") })));
   }
   if (!opts.length && s.models?.currentModelId) parts.push(h("span", {}, s.models.currentModelId));
-  if (s.usage?.usedTokens && s.usage?.maxTokens) parts.push(h("span", { title: `${s.usage.usedTokens} of ${s.usage.maxTokens} tokens` }, `${Math.round((100 * s.usage.usedTokens) / s.usage.maxTokens)}% context`));
   if (s.queued) parts.push(h("span", {}, `${s.queued} queued`));
   parts.forEach((p, i) => { if (i) foot.append(h("span", { class: "sep" })); foot.append(p); });
   foot.append(h("span", { class: "grow" }), h("span", { class: "kbd-hint", html: "<kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd> new line · <kbd>/</kbd> commands" }));

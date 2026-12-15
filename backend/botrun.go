@@ -29,6 +29,10 @@ type botHub struct {
 	live     map[string]*threadLive     // by thread id
 	turning  map[string]bool            // threads with a turn in flight
 	queues   map[string][]queuedMessage // texts sent while a turn ran
+	// lastOptions keeps the newest config snapshot per bot. A provider change
+	// restarts the agent process, dropping the live session; without this the
+	// composer loses its model control until a new thread is created.
+	lastOptions map[string]json.RawMessage
 
 	rustChat    *rustChatBridge
 	rustCancels map[string]context.CancelFunc // guarded by store.mu
@@ -80,7 +84,7 @@ type threadLive struct {
 }
 
 func newBotHub(root string, store *botStore, events *eventHub) *botHub {
-	h := &botHub{store: store, events: events, root: root, runtimes: map[string]*botRuntime{}, live: map[string]*threadLive{}, turning: map[string]bool{}, queues: map[string][]queuedMessage{}}
+	h := &botHub{store: store, events: events, root: root, runtimes: map[string]*botRuntime{}, live: map[string]*threadLive{}, turning: map[string]bool{}, queues: map[string][]queuedMessage{}, lastOptions: map[string]json.RawMessage{}}
 	if os.Getenv("VECTRABOT_RUST_NORMAL_CHAT") == "1" {
 		h.rustChat = newRustChatBridge(root)
 		h.rustCancels = make(map[string]context.CancelFunc)
@@ -419,6 +423,12 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 	}
 	if thread.ACPModelOption != "" {
 		settings.Model = thread.ACPModelOption
+	} else if thread.SessionID == "" {
+		// A fresh thread adopts the model the provider was configured with, so
+		// the composer shows that model instead of the CLI's own default.
+		if configured := configuredDefaultModel(); configured != "" {
+			settings.Model = configured
+		}
 	}
 	settings.PermissionMode = sessionPermission(settings.PermissionMode)
 	if rt := h.runtimes[botID]; rt != nil && rt.conn.alive() && !h.replaceableLocked(rt) {
@@ -462,6 +472,7 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 	}
 	live.sessionID = reply.SessionID
 	live.modes, live.models, live.configOptions = reply.Modes, reply.Models, reply.ConfigOptions
+	h.rememberOptionsLocked(threadID, live.configOptions)
 	var modes struct {
 		CurrentModeID string `json:"currentModeId"`
 	}
@@ -478,7 +489,7 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 	h.store.mu.Unlock()
 	if !loaded || settings.Model != "" {
 		if settings.Model != "" {
-			if err := h.setConfigOn(ctx, rt, live, "model", settings.Model); err != nil {
+			if err := h.setConfigOn(ctx, threadID, rt, live, "model", settings.Model); err != nil {
 				// Keep going on the workspace default, and say so.
 				h.store.mu.Lock()
 				h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Error: true, Action: "model",
@@ -487,7 +498,7 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 			}
 		}
 		if settings.PermissionMode != "" {
-			h.setConfigOn(ctx, rt, live, "permission_mode", settings.PermissionMode)
+			h.setConfigOn(ctx, threadID, rt, live, "permission_mode", settings.PermissionMode)
 		}
 	}
 	if wantMode != "" && wantMode != live.modeID {
@@ -501,7 +512,7 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 	return rt, live, nil
 }
 
-func (h *botHub) setConfigOn(ctx context.Context, rt *botRuntime, live *threadLive, id, value string) error {
+func (h *botHub) setConfigOn(ctx context.Context, threadID string, rt *botRuntime, live *threadLive, id, value string) error {
 	var out struct {
 		ConfigOptions json.RawMessage `json:"configOptions"`
 	}
@@ -513,9 +524,23 @@ func (h *botHub) setConfigOn(ctx context.Context, rt *botRuntime, live *threadLi
 	h.store.mu.Lock()
 	if len(out.ConfigOptions) > 0 {
 		live.configOptions = out.ConfigOptions
+		h.rememberOptionsLocked(threadID, out.ConfigOptions)
 	}
 	h.store.mu.Unlock()
 	return nil
+}
+
+// rememberOptionsLocked caches a thread's config options against its bot so
+// they survive the process restart a provider change performs.
+func (h *botHub) rememberOptionsLocked(threadID string, raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	t := h.store.threads[threadID]
+	if t == nil {
+		return
+	}
+	h.lastOptions[t.BotID] = raw
 }
 
 // sessionState is what the apps show around the composer.
@@ -527,6 +552,13 @@ func (h *botHub) sessionStateLocked(threadID string) map[string]any {
 	}
 	l := h.live[threadID]
 	if l == nil {
+		// A provider save restarted the process, so there is no live session.
+		// Keep the controls usable by republishing the last known options.
+		if t != nil {
+			if cached, ok := h.lastOptions[t.BotID]; ok && len(cached) > 0 {
+				state["configOptions"] = cached
+			}
+		}
 		return state
 	}
 	state["open"] = true
@@ -944,7 +976,7 @@ func (h *botHub) setOption(ctx context.Context, threadID, id, value string) erro
 	if err != nil {
 		return err
 	}
-	if err := h.setConfigOn(ctx, rt, live, id, value); err != nil {
+	if err := h.setConfigOn(ctx, threadID, rt, live, id, value); err != nil {
 		return err
 	}
 	if id == "model" && h.rustChat != nil {
