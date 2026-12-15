@@ -138,6 +138,16 @@ object InlineMarkdown {
                 continue
             }
 
+            if (link == null && startsBareUrl(source, index)) {
+                val end = bareUrlEnd(source, index)
+                if (end > index) {
+                    flush()
+                    out += InlineSpan(source.substring(index, end), styles, source.substring(index, end))
+                    index = end
+                    continue
+                }
+            }
+
             buffer.append(character)
             index += 1
         }
@@ -150,6 +160,25 @@ object InlineMarkdown {
         1 -> setOf(InlineStyle.ITALIC)
         2 -> setOf(InlineStyle.BOLD)
         else -> setOf(InlineStyle.BOLD, InlineStyle.ITALIC)
+    }
+
+    /**
+     * A bare http(s) URL starts at a word boundary, so `xhttps://` stays text.
+     * Nothing after `(` autolinks: that is where a markdown link destination
+     * sits, and half-typed link syntax has to stay literal.
+     */
+    private fun startsBareUrl(source: String, index: Int): Boolean {
+        val before = source.getOrNull(index - 1)
+        if (before != null && (isWordCharacter(before) || before == '(')) return false
+        return source.startsWith("https://", index, ignoreCase = true) || source.startsWith("http://", index, ignoreCase = true)
+    }
+
+    /** The URL runs to whitespace, or to punctuation that cannot end one. */
+    private fun bareUrlEnd(source: String, start: Int): Int {
+        var index = start
+        while (index < source.length && !source[index].isWhitespace() && source[index] !in URL_STOP) index += 1
+        while (index > start && source[index - 1] in URL_TRAILING) index -= 1
+        return index
     }
 
     private fun merge(spans: List<InlineSpan>): List<InlineSpan> {
@@ -442,4 +471,10 @@ object InlineMarkdown {
 
     private val ESCAPABLE: Set<Char> =
         "\\`*_{}[]()#+-.!|~<>\"'$%&,/:;=?@^".toSet()
+
+    /** Characters that end a bare URL outright rather than in it. */
+    private val URL_STOP: Set<Char> = "<>\"'`".toSet()
+
+    /** Sentence punctuation that closes a bare URL instead of belonging to it. */
+    private val URL_TRAILING: Set<Char> = ".,;:!?)".toSet()
 }

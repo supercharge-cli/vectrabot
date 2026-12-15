@@ -423,4 +423,29 @@ class InlineMarkdownTest {
         val spans = InlineMarkdown.parse("**a** `b` ~~c~~ [d](https://e) _f_")
         assertTrue(spans.all { it.text.isNotEmpty() })
     }
+
+    @Test
+    fun `a bare url becomes a link`() {
+        val spans = InlineMarkdown.parse("see https://en.wikipedia.org/wiki/Voyager_1 now")
+        val url = spans.single { it.link != null }
+        assertEquals("https://en.wikipedia.org/wiki/Voyager_1", url.link)
+        assertEquals("see ", InlineMarkdown.plain(spans.take(1)))
+    }
+
+    @Test
+    fun `a bare url drops trailing sentence punctuation`() {
+        val spans = InlineMarkdown.parse("read https://example.com/a?b=1, then stop")
+        assertEquals("https://example.com/a?b=1", spans.single { it.link != null }.link)
+    }
+
+    @Test
+    fun `a url inside a word stays text`() {
+        assertTrue(InlineMarkdown.parse("xhttps://e.com").none { it.link != null })
+    }
+
+    @Test
+    fun `an explicit link wins over a bare url in its label`() {
+        val spans = InlineMarkdown.parse("[https://a.example](https://b.example)")
+        assertEquals(listOf("https://b.example"), spans.mapNotNull { it.link }.distinct())
+    }
 }

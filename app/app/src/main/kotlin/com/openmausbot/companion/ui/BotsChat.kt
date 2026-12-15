@@ -279,9 +279,11 @@ private fun MessageView(
                 val plain = m.text.replace(Regex("!\\[[^\\]]*\\]\\([^)\\s]+\\)"), "").trim()
                 val pictures = shots.map { ChatShot.File(it) }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (plain.isNotBlank()) SelectionContainer { MarkdownText(plain, openLink = onLink) }
+                    // Not wrapped in SelectionContainer: it claims tap gestures and
+                    // swallows link clicks, which is the whole point of rendering them.
+                    if (plain.isNotBlank()) MarkdownText(plain, openLink = onLink)
                     ShotFan(client, pictures)
-                    if (plain.isBlank() && pictures.isEmpty()) SelectionContainer { MarkdownText(m.text, openLink = onLink) }
+                    if (plain.isBlank() && pictures.isEmpty()) MarkdownText(m.text, openLink = onLink)
                 }
             }
             "tool", "thought", "todo", "changes" -> Unit
