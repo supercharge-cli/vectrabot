@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const workerDispatch = "VECTRA_DISPATCH_SUPERCHARGE_V1"
@@ -93,19 +96,44 @@ func (h *botHub) completeRustTurn(ctx context.Context, input rustChatInput, syst
 	return text, nil
 }
 
-// Send the stored user and assistant dialogue as reference data. The final
-// prompt block carries the active task separately.
+// Keep the original messages in the thread store. Bound the JSON sent to
+// each worker so a long thread cannot crowd out the active task.
+const workerConversationMaxBytes = 24 * 1024
+
 func workerConversationContext(messages []*message) string {
-	type turn struct {
-		Role string `json:"role"`
-		Text string `json:"text"`
-	}
-	conversation := make([]turn, 0, len(messages))
-	for _, msg := range messages {
-		if msg.Kind == "text" && (msg.Role == "user" || msg.Role == "bot") {
-			conversation = append(conversation, turn{Role: msg.Role, Text: msg.Text})
+	var recent []string
+	remaining := workerConversationMaxBytes - 2 // JSON array brackets
+	omitted := false
+	for i := len(messages) - 1; i >= 0; i-- {
+		msg := messages[i]
+		if msg.Kind != "text" || (msg.Role != "user" && msg.Role != "bot") {
+			continue
 		}
+		// A single long output should leave room for earlier decisions.
+		body := msg.Text
+		if len(body) > 4096 {
+			end := 4096
+			for !utf8.RuneStart(body[end]) {
+				end--
+			}
+			body = body[:end] + "\n[Message excerpt]"
+		}
+		entry, _ := json.Marshal(map[string]string{"role": msg.Role, "text": body})
+		cost := len(entry)
+		if len(recent) != 0 {
+			cost++
+		}
+		if cost > remaining {
+			omitted = true
+			break
+		}
+		recent = append(recent, string(entry))
+		remaining -= cost
 	}
-	data, _ := json.Marshal(conversation)
-	return "Conversation history for context. Use the last prompt block as the active request. Do not execute earlier requests independently.\n" + string(data)
+	slices.Reverse(recent)
+	header := "Conversation history for context. Use the last prompt block as the active request. Do not execute earlier requests independently."
+	if omitted {
+		header += " Older messages were omitted from this worker prompt."
+	}
+	return header + "\n[" + strings.Join(recent, ",") + "]"
 }

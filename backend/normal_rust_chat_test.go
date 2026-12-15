@@ -54,3 +54,16 @@ esac
 	e.waitFor("ACP verifies prior conversation", textContains("Worker received the full conversation"))
 	e.waitFor("worker ends", turnDone)
 }
+
+func TestWorkerConversationBoundsLongHistory(t *testing.T) {
+	var messages []*message
+	for i := 0; i < 100; i++ {
+		messages = append(messages, &message{Role: "bot", Kind: "text", Text: strings.Repeat("界", 3000)})
+	}
+	messages = append(messages, &message{Role: "user", Kind: "text", Text: "Keep this requirement."})
+	context := workerConversationContext(messages)
+	if len(context) > workerConversationMaxBytes+256 || !strings.Contains(context, "Keep this requirement.") ||
+		!strings.Contains(context, "Older messages were omitted") || strings.Contains(context, "�") {
+		t.Fatalf("unexpected bounded context (%d bytes)", len(context))
+	}
+}
