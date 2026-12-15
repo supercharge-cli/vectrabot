@@ -1080,7 +1080,7 @@ function updateComposer() {
   prompt.style.height = "auto"; prompt.style.height = Math.min(prompt.scrollHeight, 220) + "px";
   const busy = !!sessionOf().busy, has = !!prompt.value.trim();
   $("#chat-send").disabled = !has || !state.threadId; $("#chat-send").hidden = busy && !has; $("#chat-stop").hidden = !busy || has;
-  $("#chat-send").title = busy ? "Queue after this turn (Enter)" : "Send (Enter)";
+  $("#chat-send").title = busy ? "Send now — the reply follows the running turn (Enter)" : "Send (Enter)";
   renderPalette();
 }
 prompt.addEventListener("input", updateComposer);
