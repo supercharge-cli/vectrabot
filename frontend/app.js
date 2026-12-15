@@ -88,8 +88,10 @@ async function openExternal(url) {
   const absolute = new URL(href, location.href).href;
   const openUrl = window.__TAURI__?.opener?.openUrl;
   if (typeof openUrl === "function") {
-    await openUrl(absolute);
-    return true;
+    // In the desktop client, open links in an in-app window rather than
+    // kicking the user out to a system browser.
+    try { await window.__TAURI__.core.invoke("open_in_app_browser", { url: absolute }); return true; }
+    catch { /* fall through to the system browser */ }
   }
   return nativeOpen(absolute, "_blank", "noopener,noreferrer");
 }

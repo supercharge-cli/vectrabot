@@ -123,6 +123,7 @@ internal fun BotChatPane(state: BotsState, onProviders: () -> Unit, onNotice: (S
     val session = state.session
     var initialScroll by remember(tid) { mutableStateOf(true) }
     var loadingOlder by remember { mutableStateOf(false) }
+    var browserUrl by remember { mutableStateOf<String?>(null) }
     fun act(block: suspend () -> Unit) = scope.launch {
         try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { onNotice(e.message ?: "Request failed") }
     }
@@ -152,6 +153,7 @@ internal fun BotChatPane(state: BotsState, onProviders: () -> Unit, onNotice: (S
     }
 
     Column(Modifier.fillMaxSize()) {
+        browserUrl?.let { url -> InAppBrowserDialog(url, onDismiss = { browserUrl = null }) }
         LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth().testTag("chat-log"), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (olderButton) item(key = "load-earlier") {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -169,6 +171,7 @@ internal fun BotChatPane(state: BotsState, onProviders: () -> Unit, onNotice: (S
                     onRetry = { text -> act { withContext(Dispatchers.IO) { client.send(bot.id, tid, text) } } },
                     onProviders = onProviders,
                     lastUserText = transcript.lastUserText,
+                    onLink = { browserUrl = it },
                 )
             }
             val streaming = messages.lastOrNull()?.let { !it.fromUser && it.kind == "text" } == true
@@ -240,7 +243,7 @@ private fun turnTools(messages: List<BotMessage>, index: Int): List<ToolCall> {
 @Composable
 private fun MessageView(
     m: BotMessage, bot: Bot, showLabel: Boolean, client: BotsClient, messages: List<BotMessage>, index: Int, last: Boolean, state: BotsState,
-    onRespond: (AgentRequest, JSONObject) -> Unit, onRetry: (String) -> Unit, onProviders: () -> Unit, lastUserText: String?,
+    onRespond: (AgentRequest, JSONObject) -> Unit, onRetry: (String) -> Unit, onProviders: () -> Unit, lastUserText: String?, onLink: (String) -> Unit,
 ) {
     if (m.fromUser) {
         Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.End) {
@@ -276,9 +279,9 @@ private fun MessageView(
                 val plain = m.text.replace(Regex("!\\[[^\\]]*\\]\\([^)\\s]+\\)"), "").trim()
                 val pictures = shots.map { ChatShot.File(it) }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (plain.isNotBlank()) SelectionContainer { MarkdownText(plain) }
+                    if (plain.isNotBlank()) SelectionContainer { MarkdownText(plain, openLink = onLink) }
                     ShotFan(client, pictures)
-                    if (plain.isBlank() && pictures.isEmpty()) SelectionContainer { MarkdownText(m.text) }
+                    if (plain.isBlank() && pictures.isEmpty()) SelectionContainer { MarkdownText(m.text, openLink = onLink) }
                 }
             }
             "tool", "thought", "todo", "changes" -> Unit

@@ -197,9 +197,16 @@ func serveTurn(root string, state *diskState, w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, payload)
 }
 
+// superchargeBinary is the CLI the Vectra chat process shells out to for model
+// calls. PATH can hold an older build without the model-only bridge, so prefer
+// the CLI the workspace image ships beside the chat wrapper.
 func superchargeBinary() string {
 	if bin := strings.TrimSpace(os.Getenv("VECTRABOT_SUPERCHARGE_BIN")); bin != "" {
 		return bin
+	}
+	const bundled = "/opt/vectra-cli/supercharge"
+	if info, err := os.Stat(bundled); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0111 != 0 {
+		return bundled
 	}
 	return "supercharge"
 }
