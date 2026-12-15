@@ -53,15 +53,16 @@ type botRecord struct {
 }
 
 type threadRecord struct {
-	ID         string `json:"threadId"`
-	BotID      string `json:"botId"`
-	Title      string `json:"title"`
-	SessionID  string `json:"sessionId,omitempty"`
-	Mode       string `json:"mode,omitempty"`
-	Pinned     bool   `json:"pinned"`
-	ArchivedAt int64  `json:"archivedAt,omitempty"`
-	CreatedAt  int64  `json:"createdAt"`
-	UpdatedAt  int64  `json:"updatedAt"`
+	ID             string `json:"threadId"`
+	BotID          string `json:"botId"`
+	Title          string `json:"title"`
+	SessionID      string `json:"sessionId,omitempty"`
+	Mode           string `json:"mode,omitempty"`
+	ACPModelOption string `json:"acpModelOption,omitempty"`
+	Pinned         bool   `json:"pinned"`
+	ArchivedAt     int64  `json:"archivedAt,omitempty"`
+	CreatedAt      int64  `json:"createdAt"`
+	UpdatedAt      int64  `json:"updatedAt"`
 	// Primed is set once the bot's instructions went into the session.
 	Primed bool `json:"primed"`
 	// Renamed keeps a title the owner chose over the agent's own.

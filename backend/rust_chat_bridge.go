@@ -43,6 +43,7 @@ type rustChatInput struct {
 	Agent   string `json:"agent"`
 	Thread  string `json:"thread"`
 	Message string `json:"message"`
+	Model   string `json:"model,omitempty"`
 }
 
 const rustChatMaxBody = 96 * 1024
@@ -76,18 +77,22 @@ func (b *boundedChatReply) Write(p []byte) (int, error) {
 }
 
 func (b *rustChatBridge) call(ctx context.Context, p rustChatInput) (string, error) {
+	return b.rpc(ctx, "chat.send", p, nil)
+}
+
+func (b *rustChatBridge) rpc(ctx context.Context, method string, params any, overlay []string) (string, error) {
 	body, err := json.Marshal(struct {
-		ID     string        `json:"id"`
-		Method string        `json:"method"`
-		Params rustChatInput `json:"params"`
-	}{"chat", "chat.send", p})
+		ID     string `json:"id"`
+		Method string `json:"method"`
+		Params any    `json:"params"`
+	}{"chat", method, params})
 	if err != nil {
 		return "", err
 	}
 	var output boundedChatReply
 	cmd := exec.CommandContext(ctx, b.bin, "serve")
 	cmd.Dir = b.root
-	cmd.Env = append(childEnv(nil), "VECTRA_CHAT_DB="+b.db)
+	cmd.Env = append(childEnv(overlay), "VECTRA_CHAT_DB="+b.db, "VECTRA_SUPERCHARGE_BIN="+superchargeBinary())
 	cmd.Stdin = bytes.NewReader(append(body, '\n'))
 	cmd.Stdout = &output
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -106,10 +111,11 @@ func (b *rustChatBridge) call(ctx context.Context, p rustChatInput) (string, err
 		ID     string          `json:"id"`
 		Error  json.RawMessage `json:"error"`
 		Result *struct {
-			Text string `json:"text"`
+			Text  string `json:"text"`
+			Saved bool   `json:"saved"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(output.Bytes(), &reply); err != nil || reply.ID != "chat" || reply.Error != nil || reply.Result == nil || strings.TrimSpace(reply.Result.Text) == "" {
+	if err := json.Unmarshal(output.Bytes(), &reply); err != nil || reply.ID != "chat" || reply.Error != nil || reply.Result == nil || (method == "profile.set" && !reply.Result.Saved) || (method == "chat.send" && strings.TrimSpace(reply.Result.Text) == "") {
 		return "", errors.New("Rust chat did not return a reply")
 	}
 	return reply.Result.Text, nil

@@ -30,6 +30,9 @@ type botHub struct {
 	turning  map[string]bool        // threads with a turn in flight
 	queues   map[string][]string    // texts sent while a turn ran
 
+	rustChat    *rustChatBridge
+	rustCancels map[string]context.CancelFunc // guarded by store.mu
+
 	startMu sync.Mutex // serializes process starts and session opens
 }
 
@@ -72,6 +75,18 @@ type threadLive struct {
 
 func newBotHub(root string, store *botStore, events *eventHub) *botHub {
 	h := &botHub{store: store, events: events, root: root, runtimes: map[string]*botRuntime{}, live: map[string]*threadLive{}, turning: map[string]bool{}, queues: map[string][]string{}}
+	if os.Getenv("VECTRABOT_RUST_NORMAL_CHAT") == "1" {
+		h.rustChat = newRustChatBridge(root)
+		h.rustCancels = make(map[string]context.CancelFunc)
+		if h.rustChat == nil {
+			log.Print("Vectra chat engine unavailable; normal chat will fail closed until configured")
+		} else {
+			h.rustChat.db += ".threads"
+		}
+	}
+	if h.rustChat == nil && os.Getenv("VECTRABOT_ALLOW_SUPERCHARGE_CHAT") == "1" {
+		log.Print("legacy Supercharge conversational chat is explicitly enabled")
+	}
 	go h.reapIdle()
 	return h
 }
@@ -394,6 +409,9 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 	if wantMode == "plan" || wantMode == "ask" {
 		wantMode = ""
 	}
+	if thread.ACPModelOption != "" {
+		settings.Model = thread.ACPModelOption
+	}
 	settings.PermissionMode = sessionPermission(settings.PermissionMode)
 	if rt := h.runtimes[botID]; rt != nil && rt.conn.alive() && !h.replaceableLocked(rt) {
 		if l := h.live[threadID]; l != nil {
@@ -450,7 +468,7 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 		_ = h.store.saveLocked()
 	}
 	h.store.mu.Unlock()
-	if !loaded {
+	if !loaded || settings.Model != "" {
 		if settings.Model != "" {
 			if err := h.setConfigOn(ctx, rt, live, "model", settings.Model); err != nil {
 				// Keep going on the workspace default, and say so.
@@ -632,6 +650,18 @@ func (h *botHub) runTurn(threadID, text string) {
 	ctx, cancelTurn := context.WithTimeout(context.Background(), botTurnTimeout())
 	defer cancelTurn()
 	h.publishTurn(threadID, true, "", "")
+	worker := strings.HasPrefix(text, "/work ") && strings.TrimSpace(strings.TrimPrefix(text, "/work ")) != ""
+	if worker {
+		text = strings.TrimSpace(strings.TrimPrefix(text, "/work "))
+	} else {
+		if h.tryRustTurn(ctx, threadID, text) {
+			return
+		}
+		if os.Getenv("VECTRABOT_ALLOW_SUPERCHARGE_CHAT") != "1" {
+			h.finishTurn(threadID, nil, "", errors.New("Vectra chat engine is unavailable; this workspace is not configured for normal chat"))
+			return
+		}
+	}
 	rt, live, err := h.openSession(ctx, threadID)
 	if err != nil {
 		h.finishTurn(threadID, nil, "", err)
@@ -792,6 +822,12 @@ func (h *botHub) publishTurn(threadID string, busy bool, stopReason, errText str
 // interrupt cancels the running turn and anything the agent was waiting on.
 func (h *botHub) interrupt(threadID string) error {
 	h.store.mu.Lock()
+	if cancel := h.rustCancels[threadID]; cancel != nil {
+		delete(h.queues, threadID)
+		cancel()
+		h.store.mu.Unlock()
+		return nil
+	}
 	l := h.live[threadID]
 	t := h.store.threads[threadID]
 	if l == nil || t == nil {
@@ -865,6 +901,14 @@ func (h *botHub) setOption(ctx context.Context, threadID, id, value string) erro
 	}
 	if err := h.setConfigOn(ctx, rt, live, id, value); err != nil {
 		return err
+	}
+	if id == "model" && h.rustChat != nil {
+		h.store.mu.Lock()
+		if t := h.store.threads[threadID]; t != nil {
+			t.ACPModelOption = value
+			_ = h.store.saveLocked()
+		}
+		h.store.mu.Unlock()
 	}
 	h.publishSession(threadID)
 	return nil

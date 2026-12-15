@@ -27,6 +27,9 @@ func newBotTestEnv(t *testing.T) *botTestEnv {
 	t.Setenv("VECTRABOT_SUPERCHARGE_BIN", os.Args[0])
 	t.Setenv("VECTRABOT_SUPERCHARGE_CONFIG", filepath.Join(dir, "config.toml"))
 	t.Setenv("VECTRABOT_PROVIDER_ENV", filepath.Join(dir, "none.env"))
+	// These tests exercise the existing ACP worker/session machinery. Legacy
+	// conversational chat is enabled explicitly here; production fails closed.
+	t.Setenv("VECTRABOT_ALLOW_SUPERCHARGE_CHAT", "1")
 	root := filepath.Join(dir, "ws")
 	_ = os.MkdirAll(root, 0o755)
 	srv := httptest.NewServer(newServer(testTokens(), root))
@@ -50,6 +53,21 @@ func newBotTestEnv(t *testing.T) *botTestEnv {
 		}
 	}()
 	return env
+}
+
+func TestBotNormalChatFailsClosedWithoutVectraBridge(t *testing.T) {
+	e := newBotTestEnv(t)
+	t.Setenv("VECTRABOT_ALLOW_SUPERCHARGE_CHAT", "0")
+	_, body := e.do("GET", "/api/bots", "")
+	bot := body["bots"].([]any)[0].(map[string]any)
+	e.do("POST", "/api/bots/"+bot["id"].(string)+"/messages", `{"text":"hello"}`)
+	f := e.waitFor("fail-closed chat notice", func(f map[string]any) bool {
+		m := messageFrame(f)
+		return m != nil && m["kind"] == "notice" && strings.Contains(m["text"].(string), "Vectra chat engine is unavailable")
+	})
+	if messageFrame(f)["error"] != true {
+		t.Fatalf("expected explicit chat blocker, got %v", messageFrame(f))
+	}
 }
 
 func (e *botTestEnv) do(method, path, body string) (int, map[string]any) {

@@ -19,7 +19,7 @@ func TestRustChatBridgeAuthAndContract(t *testing.T) {
  [ "$1" = "serve" ] && [ -n "$VECTRA_CHAT_DB" ] || exit 9
  [ -z "$VECTRABOT_SESSION" ] && [ -z "$VECTRABOT_CLOUD_TOKEN" ] || exit 10
  IFS= read -r frame
- case "$frame" in *'"method":"chat.send"'*'"thread":"abc"'*)
+	case "$frame" in *'"method":"chat.send"'*'"thread":"abc"'*'"model":"provider/model"'*)
    printf '%s\n' '{"id":"chat","result":{"text":"quiet reply"}}' ;;
  *) exit 8 ;;
  esac
@@ -51,7 +51,7 @@ func TestRustChatBridgeAuthAndContract(t *testing.T) {
 		{"secret", `{"agent":"default","thread":"abc","message":"Hello","method":"job.run"}`, http.StatusBadRequest},
 		{"secret", `{"agent":"default","thread":"abc","message":"Hello"} {}`, http.StatusBadRequest},
 		{"secret", `{"agent":"default","thread":"wrong","message":"Hello"}`, http.StatusBadGateway},
-		{"secret", `{"agent":"default","thread":"abc","message":"Hello"}`, http.StatusOK},
+		{"secret", `{"agent":"default","thread":"abc","message":"Hello","model":"provider/model"}`, http.StatusOK},
 	}
 	for i, c := range cases {
 		r := httptest.NewRequest(http.MethodPost, "/v1/chat/experimental", strings.NewReader(c.body))
