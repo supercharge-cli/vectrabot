@@ -383,6 +383,9 @@ func (e *botEvents) request(ctx context.Context, method string, params json.RawM
 			Mode      string         `json:"mode"`
 		}
 		_ = json.Unmarshal(params, &p)
+		if recalled := e.recallWorkerAnswers(ctx, p.SessionID, p.Questions); recalled != nil {
+			return map[string]any{"outcome": "accepted", "answers": recalled}, nil
+		}
 		answer, ok := e.ask(ctx, p.SessionID, &requestCard{Type: "question", Title: "Questions", Questions: p.Questions, Mode: p.Mode})
 		if !ok {
 			return map[string]any{"outcome": "cancelled"}, nil

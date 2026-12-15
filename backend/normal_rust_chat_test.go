@@ -67,3 +67,24 @@ func TestWorkerConversationBoundsLongHistory(t *testing.T) {
 		t.Fatalf("unexpected bounded context (%d bytes)", len(context))
 	}
 }
+
+func TestSavedQuestionAnswersOnlyReusesAnExactCompletedQuestionnaire(t *testing.T) {
+	question := questionItem{Question: "Which color?", Options: []questionOption{{Label: "Blue"}}}
+	card := &requestCard{
+		Type: "question", State: "answered", Questions: []questionItem{question},
+		Answer: map[string]any{"answers": map[string][]string{"Which color?": {"Blue"}}},
+	}
+	messages := []*message{{Role: "bot", Kind: "request", Request: card}}
+	if got := savedQuestionAnswers(messages, []questionItem{question}); len(got[question.Question]) != 1 || got[question.Question][0] != "Blue" {
+		t.Fatalf("previous answer was not recalled: %v", got)
+	}
+	changed := question
+	changed.Options = []questionOption{{Label: "Red"}}
+	if got := savedQuestionAnswers(messages, []questionItem{changed}); got != nil {
+		t.Fatalf("changed options require user input: %v", got)
+	}
+	card.State = "cancelled"
+	if got := savedQuestionAnswers(messages, []questionItem{question}); got != nil {
+		t.Fatalf("cancelled questions require user input: %v", got)
+	}
+}

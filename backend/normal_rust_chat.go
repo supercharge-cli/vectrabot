@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -136,4 +137,54 @@ func workerConversationContext(messages []*message) string {
 		header += " Older messages were omitted from this worker prompt."
 	}
 	return header + "\n[" + strings.Join(recent, ",") + "]"
+}
+
+// Reuse answers to an identical questionnaire in the same thread. An
+// unanswered, changed or partial questionnaire follows the normal user flow.
+func (e *botEvents) recallWorkerAnswers(ctx context.Context, sessionID string, questions []questionItem) map[string][]string {
+	h := e.hub
+	if h.rustChat == nil || len(questions) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	h.store.mu.Lock()
+	defer h.store.mu.Unlock()
+	threadID, live := e.threadFor(sessionID)
+	if live == nil || live.cancel {
+		return nil
+	}
+	answers := savedQuestionAnswers(h.store.messagesLocked(threadID), questions)
+	if answers != nil {
+		h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "Answered the worker using your earlier answers in this thread."})
+		_ = h.store.saveThreadLocked(threadID)
+	}
+	return answers
+}
+
+func savedQuestionAnswers(messages []*message, questions []questionItem) map[string][]string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		card := messages[i].Request
+		if card == nil || card.Type != "question" {
+			continue
+		}
+		// Treat the most recent questionnaire as authoritative.
+		if card.State != "answered" || !reflect.DeepEqual(card.Questions, questions) {
+			return nil
+		}
+		raw, err := json.Marshal(card.Answer)
+		var previous struct {
+			Outcome string              `json:"outcome"`
+			Answers map[string][]string `json:"answers"`
+		}
+		if err != nil || json.Unmarshal(raw, &previous) != nil ||
+			(previous.Outcome != "" && previous.Outcome != "accepted") {
+			return nil
+		}
+		for _, question := range questions {
+			if len(previous.Answers[question.Question]) == 0 {
+				return nil
+			}
+		}
+		return previous.Answers
+	}
+	return nil
 }
