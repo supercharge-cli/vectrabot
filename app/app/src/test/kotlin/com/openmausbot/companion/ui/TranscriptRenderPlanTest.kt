@@ -5,7 +5,7 @@ import kotlin.test.assertEquals
 
 class TranscriptRenderPlanTest {
     private fun m(id: String, kind: String = "text", role: String = "bot") = BotMessage(
-        id, "t", role, kind, 0L, id, false, 0, "", null, null, emptyList(), emptyList(),
+        id, "t", role, kind, 0L, id, false, 0, "", "", null, null, emptyList(), emptyList(),
     )
 
     @Test

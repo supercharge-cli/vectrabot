@@ -22,6 +22,8 @@ internal class BotsState(val client: BotsClient, val cache: ChatCache? = null) {
     val messages = mutableStateMapOf<String, SnapshotStateList<BotMessage>>()
     val hasMore = mutableStateMapOf<String, Boolean>()
     val sessions = mutableStateMapOf<String, SessionInfo>()
+    /** clientIDs sent from this device that have not been echoed by the host yet. */
+    val inFlight = mutableStateMapOf<String, Long>()
     var cursor = ""
 
     val bot: Bot? get() = bots.firstOrNull { it.id == botId }
@@ -56,6 +58,7 @@ internal class BotsState(val client: BotsClient, val cache: ChatCache? = null) {
         val list = messages[threadId] ?: return
         val i = list.indexOfFirst { it.id == m.id }
         if (i >= 0) list[i] = m else list.add(m)
+        if (m.clientId.isNotBlank()) inFlight.remove(m.clientId)
         cache?.save(threadId, list, hasMore[threadId] == true)
     }
 
@@ -112,3 +115,6 @@ internal class BotsState(val client: BotsClient, val cache: ChatCache? = null) {
         }
     }
 }
+
+/** Delivery state shown in small text under a user's own message bubble. */
+internal enum class DeliveryReceipt { Sending, Sent, Seen }

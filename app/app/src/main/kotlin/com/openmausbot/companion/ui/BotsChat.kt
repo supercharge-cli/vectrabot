@@ -164,7 +164,7 @@ internal fun BotChatPane(state: BotsState, onProviders: () -> Unit, onNotice: (S
             items(transcript.rows.size, key = { transcript.rows[it].key }) { slot ->
                 val row = transcript.rows[slot]
                 val m = messages.getOrNull(row.index) ?: return@items
-                MessageView(m, bot, row.showLabel, client, messages, row.index, last = row.index == messages.lastIndex,
+                MessageView(m, bot, row.showLabel, client, messages, row.index, last = row.index == messages.lastIndex, state = state,
                     onRespond = { req, answer -> act { withContext(Dispatchers.IO) { client.respond(tid, req.id, answer) } } },
                     onRetry = { text -> act { withContext(Dispatchers.IO) { client.send(bot.id, tid, text) } } },
                     onProviders = onProviders,
@@ -176,7 +176,18 @@ internal fun BotChatPane(state: BotsState, onProviders: () -> Unit, onNotice: (S
                 WorkingRow(bot, messages)
             }
         }
-        Composer(state, session, onSend = { text -> act { val q = withContext(Dispatchers.IO) { client.send(bot.id, tid, text) }; if (q) onNotice("Queued — it runs when this turn ends") } },
+        Composer(state, session, onSend = { text ->
+            act {
+                val clientId = java.util.UUID.randomUUID().toString()
+                state.inFlight[clientId] = System.currentTimeMillis()
+                try {
+                    withContext(Dispatchers.IO) { client.send(bot.id, tid, text, clientId) }
+                } catch (e: Throwable) {
+                    state.inFlight.remove(clientId)
+                    throw e
+                }
+            }
+        },
             onStop = { act { withContext(Dispatchers.IO) { client.interrupt(bot.id, tid) } } },
             onOption = { id, value -> act { withContext(Dispatchers.IO) { client.setOption(tid, id, value) }?.let { state.sessions[tid] = it } } },
         )
@@ -228,7 +239,7 @@ private fun turnTools(messages: List<BotMessage>, index: Int): List<ToolCall> {
 
 @Composable
 private fun MessageView(
-    m: BotMessage, bot: Bot, showLabel: Boolean, client: BotsClient, messages: List<BotMessage>, index: Int, last: Boolean,
+    m: BotMessage, bot: Bot, showLabel: Boolean, client: BotsClient, messages: List<BotMessage>, index: Int, last: Boolean, state: BotsState,
     onRespond: (AgentRequest, JSONObject) -> Unit, onRetry: (String) -> Unit, onProviders: () -> Unit, lastUserText: String?,
 ) {
     if (m.fromUser) {
@@ -236,7 +247,20 @@ private fun MessageView(
             Box(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)).background(Vx.accent).padding(horizontal = 14.dp, vertical = 10.dp)) {
                 SelectionContainer { Text(m.text, color = Color.White, fontSize = 15.sp, lineHeight = 21.sp) }
             }
-            Text(clockTime(m.at), color = Vx.text3, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp, end = 4.dp))
+            Row(Modifier.padding(top = 3.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(clockTime(m.at), color = Vx.text3, fontSize = 11.sp)
+                val receipt = when {
+                    m.clientId.isNotBlank() && m.clientId in state.inFlight -> DeliveryReceipt.Sending
+                    messages.drop(index + 1).any { !it.fromUser } -> DeliveryReceipt.Seen
+                    else -> DeliveryReceipt.Sent
+                }
+                val label = when (receipt) {
+                    DeliveryReceipt.Sending -> "Sending…"
+                    DeliveryReceipt.Sent -> "Sent"
+                    DeliveryReceipt.Seen -> "Seen"
+                }
+                Text(label, color = Vx.text3, fontSize = 10.sp)
+            }
         }
         return
     }

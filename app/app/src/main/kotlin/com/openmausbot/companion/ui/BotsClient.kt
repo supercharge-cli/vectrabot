@@ -77,6 +77,7 @@ internal data class BotMessage(
     val error: Boolean,
     val errorCode: Int,
     val action: String,
+    val clientId: String,
     val tool: ToolCall?,
     val request: AgentRequest?,
     val entries: List<PlanStep>,
@@ -169,6 +170,7 @@ internal fun parseMessage(o: JSONObject): BotMessage {
     return BotMessage(
         id = o.str("id"), threadId = o.str("threadId"), role = o.str("role"), kind = o.str("kind").ifBlank { "text" }, at = o.optLong("at"),
         text = o.str("text"), error = o.optBoolean("error"), errorCode = o.optInt("errorCode"), action = o.str("action"),
+        clientId = o.str("clientId"),
         tool = tool, request = req,
         entries = o.optJSONArray("entries").mapObjects { e -> PlanStep(e.str("content"), e.str("status")) },
         changes = o.optJSONArray("changes").mapObjects { c -> FileChange(c.str("path"), c.str("kind")) },
@@ -342,8 +344,8 @@ internal class BotsClient(
         return Page(o.optJSONArray("messages").mapObjects(::parseMessage), o.optBoolean("hasMore"), o.optJSONObject("session")?.let(::parseSession) ?: SessionInfo.Empty)
     }
     fun open(threadId: String): SessionInfo = parseSession(call("POST", "/api/threads/${enc(threadId)}/open"))
-    fun send(botId: String, threadId: String, text: String): Boolean =
-        call("POST", "/api/bots/${enc(botId)}/messages", JSONObject().put("text", text).put("threadId", threadId)).optBoolean("queued")
+    fun send(botId: String, threadId: String, text: String, clientId: String? = null): Boolean =
+        call("POST", "/api/bots/${enc(botId)}/messages", JSONObject().put("text", text).put("threadId", threadId).apply { if (clientId != null) put("clientId", clientId) }).optBoolean("queued")
     fun interrupt(botId: String, threadId: String) { call("POST", "/api/bots/${enc(botId)}/interrupt", JSONObject().put("threadId", threadId)) }
     fun respond(threadId: String, requestId: String, answer: JSONObject) { call("POST", "/api/threads/${enc(threadId)}/respond", JSONObject().put("requestId", requestId).put("answer", answer)) }
     fun setMode(threadId: String, mode: String) { call("POST", "/api/threads/${enc(threadId)}/mode", JSONObject().put("modeId", mode)) }
