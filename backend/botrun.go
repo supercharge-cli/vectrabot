@@ -159,7 +159,7 @@ func (h *botHub) agentCommand(botID string) (*exec.Cmd, error) {
 	if _, err := applyProvider(envMap(overlay)); err != nil {
 		return nil, errors.New("could not apply the saved provider settings")
 	}
-	cmd := exec.Command(superchargeBinary(), "agent", "stdio")
+	cmd := exec.Command(superchargeBinary(), "--no-auto-update", "agent", "--no-leader", "stdio")
 	cmd.Dir = h.root
 	cmd.Env = append(append(childEnv(overlay), "VECTRABOT_ENGINE=supercharge"), e2bAgentEnv(botID)...)
 	cmd.Stderr = nil
@@ -179,6 +179,8 @@ func e2bAgentEnv(botID string) []string {
 		"SUPERCHARGE_AGENT=supercharge-e2b",
 		"SUPERCHARGE_DESKTOP_PROTOCOL=1",
 		"SUPERCHARGE_DISABLE_AUTOUPDATER=1",
+		"SUPERCHARGE_MAX_CONCURRENT_SUBAGENTS=2",
+		"SUPERCHARGE_SUBAGENTS_MAX_DEPTH=1",
 		"DISPLAY=" + desk.display,
 		"XAUTHORITY=" + desk.runtime + "/Xauthority",
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + desk.runtime + "/bus",
