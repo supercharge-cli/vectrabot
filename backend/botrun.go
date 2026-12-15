@@ -60,6 +60,7 @@ type pendingRequest struct {
 
 // threadLive is the in-memory state of an open session.
 type threadLive struct {
+	review        *workerReview
 	sessionID     string
 	modes         json.RawMessage
 	modeID        string
@@ -709,6 +710,12 @@ func (h *botHub) runTurn(threadID, text string) {
 		_ = h.store.saveLocked()
 	}
 	if worker {
+		if h.rustChat != nil {
+			live.review = &workerReview{}
+			h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "I’m supervising the workspace job. I’ll report the result here."})
+			_ = h.store.saveThreadLocked(threadID)
+			blocks = append(blocks, map[string]any{"type": "text", "text": "You are a private Supercharge worker. Report to Vectra, not directly to the user. Use structured questions for missing information. End with a concise report of changes, tests, links and unresolved issues. Never include credentials."})
+		}
 		contextBlock := workerConversationContext(h.store.messagesLocked(threadID))
 		blocks = append(blocks, map[string]any{"type": "text", "text": contextBlock})
 	}
@@ -724,6 +731,12 @@ func (h *botHub) runTurn(threadID, text string) {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		_ = rt.conn.notifyAgent("session/cancel", map[string]string{"sessionId": sessionID})
 		err = errors.New("the turn timed out")
+	}
+	if worker && h.rustChat != nil && err == nil && result.StopReason != "cancelled" {
+		err = h.reviewWorker(ctx, threadID, live, text, result.StopReason)
+		if errors.Is(err, context.Canceled) {
+			result.StopReason, err = "cancelled", nil
+		}
 	}
 	h.finishTurn(threadID, live, result.StopReason, err)
 }
@@ -774,6 +787,7 @@ func (h *botHub) finishTurn(threadID string, live *threadLive, stopReason string
 		live = h.live[threadID]
 	}
 	if live != nil {
+		live.review = nil
 		h.flushLocked(threadID, live)
 		if live.before != nil {
 			if changes := diffTree(live.before, snapshotTree(h.root)); len(changes) > 0 {

@@ -31,6 +31,7 @@ func TestNativeChatAutomaticallyDispatchesWithHistory(t *testing.T) {
 read -r frame
 case "$frame" in
   *profile.set*) printf '%s\n' '{"id":"chat","result":{"saved":true}}' ;;
+  *"Worker received the full conversation"*) printf '%s\n' '{"id":"chat","result":{"text":"Vectra reviewed the result."}}' ;;
   *"Build it."*) printf '%s\n' '{"id":"chat","result":{"text":"VECTRA_DISPATCH_SUPERCHARGE_V1"}}' ;;
   *) printf '%s\n' '{"id":"chat","result":{"text":"I will use the title Chief."}}' ;;
 esac
@@ -50,8 +51,13 @@ esac
 	e.waitFor("Vectra reply", textContains("I will use the title Chief."))
 	e.waitFor("chat ends", turnDone)
 	e.do("POST", path, `{"text":"Build it."}`)
-	e.waitFor("handoff", textContains("Handing this task to Supercharge."))
-	e.waitFor("ACP verifies prior conversation", textContains("Worker received the full conversation"))
+	e.waitFor("handoff", textContains("supervising the workspace job"))
+	e.waitFor("supervised result", func(f map[string]any) bool {
+		if textContains("Worker received")(f) {
+			t.Fatal("worker narration leaked")
+		}
+		return textContains("Vectra reviewed the result.")(f)
+	})
 	e.waitFor("worker ends", turnDone)
 }
 
@@ -87,4 +93,25 @@ func TestSavedQuestionAnswersOnlyReusesAnExactCompletedQuestionnaire(t *testing.
 	if got := savedQuestionAnswers(messages, []questionItem{question}); got != nil {
 		t.Fatalf("cancelled questions require user input: %v", got)
 	}
+}
+
+func TestReviewDiscardsDraftsAndThoughts(t *testing.T) {
+	h := &botHub{rustChat: &rustChatBridge{}}
+	live := &threadLive{review: &workerReview{}}
+	for _, u := range []sessionUpdate{
+		{SessionUpdate: "agent_message_chunk", Content: []byte(`{"type":"text","text":"Draft"}`)},
+		{SessionUpdate: "tool_call", ToolCallID: "one"},
+		{SessionUpdate: "agent_thought_chunk", Content: []byte(`{"type":"text","text":"Private"}`)},
+		{SessionUpdate: "agent_message_chunk", Content: []byte(`{"type":"text","text":"Final "}`)},
+		{SessionUpdate: "agent_message_chunk", Content: []byte(`{"type":"text","text":"result"}`)},
+	} {
+		if h.applyUpdateLocked("thread", live, u) {
+			t.Fatal("worker published a chat update")
+		}
+	}
+	if live.review.report != "Final result" {
+		t.Fatal("wrong final report")
+	}
+	live.review = nil
+	h.applyUpdateLocked("thread", live, sessionUpdate{SessionUpdate: "agent_message_chunk", Content: []byte(`{"type":"text","text":"Late"}`)})
 }

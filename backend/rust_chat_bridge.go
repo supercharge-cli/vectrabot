@@ -40,6 +40,7 @@ func newRustChatBridge(root string) *rustChatBridge {
 }
 
 type rustChatInput struct {
+	review  bool
 	Agent   string `json:"agent"`
 	Thread  string `json:"thread"`
 	Message string `json:"message"`

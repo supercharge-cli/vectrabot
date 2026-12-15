@@ -189,6 +189,37 @@ func clip(s string, max int) string {
 // applyUpdateLocked folds one session update into the thread. It returns true
 // when session-level state (mode, commands, options) changed.
 func (h *botHub) applyUpdateLocked(tid string, live *threadLive, u sessionUpdate) bool {
+	if h.rustChat != nil {
+		// Never publish worker prose, including delayed chunks after cancellation.
+		switch u.SessionUpdate {
+		case "agent_message_chunk":
+			if live.review != nil {
+				live.review.add(textOf(u.Content))
+			}
+			return false
+		case "agent_thought_chunk", "plan", "session_info_update":
+			return false
+		case "tool_call", "tool_call_update":
+			if r := live.review; r != nil {
+				r.afterTool = true
+				if u.Status == "failed" {
+					r.failed++
+				}
+				if u.Status == "completed" {
+					r.completed++
+				}
+				if u.Kind == "edit" && !r.editStarted {
+					r.editStarted = true
+					h.appendLocked(tid, &message{Role: "bot", Kind: "notice", Text: "The worker has started editing the workspace."})
+				}
+				if u.Title != nil && strings.Contains(strings.ToLower(*u.Title), "browser") && !r.browserStarted {
+					r.browserStarted = true
+					h.appendLocked(tid, &message{Role: "bot", Kind: "notice", Text: "The worker is using the browser."})
+				}
+			}
+			return false
+		}
+	}
 	switch u.SessionUpdate {
 	case "agent_message_chunk", "agent_thought_chunk":
 		text := textOf(u.Content)
