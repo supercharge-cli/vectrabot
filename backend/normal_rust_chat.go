@@ -121,7 +121,7 @@ func (h *botHub) completeRustTurn(ctx context.Context, input rustChatInput, syst
 	if _, err := applyProvider(envMap(overlay)); err != nil {
 		return "", errors.New("could not apply the saved provider settings")
 	}
-	if _, err := h.rustChat.rpc(ctx, "profile.set", map[string]string{"agent": input.Agent, "system": system}, overlay); err != nil {
+	if err := h.rustChat.ensureProfile(ctx, input.Agent, system, overlay); err != nil {
 		return "", errors.New("could not configure the Vectra chat profile")
 	}
 	var params any = input
@@ -133,6 +133,7 @@ func (h *botHub) completeRustTurn(ctx context.Context, input rustChatInput, syst
 	}
 	text, err := h.rustChat.rpc(ctx, "chat.send", params, overlay)
 	if err != nil {
+		h.rustChat.forgetProfile(input.Agent)
 		return "", errors.New("Vectra chat did not return a reply; check the selected provider and installed Supercharge build")
 	}
 	return text, nil

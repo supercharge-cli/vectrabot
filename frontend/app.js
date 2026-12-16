@@ -459,9 +459,13 @@ async function openThread(threadId) {
     }
   }
   renderChat();
+  // Paint the transcript and the composer session together: both are needed
+  // before the workspace is usable, and neither depends on the other.
   const job = loadThread(threadId, { quiet: painted });
-  if (!painted) await job;
-  if (!state.sessions.get(threadId)?.open) api(`/api/threads/${enc(threadId)}/open`, "POST", {}).then((s) => { state.sessions.set(threadId, s); if (threadId === state.threadId) renderComposer(); }).catch(() => {});
+  const session = state.sessions.get(threadId)?.open
+    ? Promise.resolve()
+    : api(`/api/threads/${enc(threadId)}/open`, "POST", {}).then((s) => { state.sessions.set(threadId, s); if (threadId === state.threadId) renderComposer(); }).catch(() => {});
+  if (!painted) await Promise.all([job, session]);
 }
 function sameTranscript(a, b) {
   if (!a || !b || a.length !== b.length) return false;

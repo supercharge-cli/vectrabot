@@ -25,6 +25,9 @@ type rustChatBridge struct {
 	root    string
 	mu      sync.Mutex
 	running map[[2]string]bool
+	// profiles remembers the system prompt last written for an agent so a turn
+	// does not spawn a second process to re-save an unchanged profile.
+	profiles map[string]string
 }
 
 func newRustChatBridge(root string) *rustChatBridge {
@@ -36,7 +39,7 @@ func newRustChatBridge(root string) *rustChatBridge {
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return nil
 	}
-	return &rustChatBridge{bin: bin, db: db, root: root, running: make(map[[2]string]bool)}
+	return &rustChatBridge{bin: bin, db: db, root: root, running: make(map[[2]string]bool), profiles: make(map[string]string)}
 }
 
 type rustChatInput struct {
@@ -79,6 +82,33 @@ func (b *boundedChatReply) Write(p []byte) (int, error) {
 
 func (b *rustChatBridge) call(ctx context.Context, p rustChatInput) (string, error) {
 	return b.rpc(ctx, "chat.send", p, nil)
+}
+
+// ensureProfile stores the system prompt only when it changed. Each call is a
+// process launch, so skipping an unchanged prompt halves the cost of a turn.
+func (b *rustChatBridge) ensureProfile(ctx context.Context, agent, system string, overlay []string) error {
+	b.mu.Lock()
+	known := b.profiles[agent]
+	b.mu.Unlock()
+	if known == system {
+		return nil
+	}
+	if _, err := b.rpc(ctx, "profile.set", map[string]string{"agent": agent, "system": system}, overlay); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.profiles[agent] = system
+	b.mu.Unlock()
+	return nil
+}
+
+// forgetProfile drops the cached prompt so the next turn rewrites it. The
+// bridge cannot see what the stored database holds, so a failed turn must not
+// leave a stale claim behind.
+func (b *rustChatBridge) forgetProfile(agent string) {
+	b.mu.Lock()
+	delete(b.profiles, agent)
+	b.mu.Unlock()
 }
 
 func (b *rustChatBridge) rpc(ctx context.Context, method string, params any, overlay []string) (string, error) {
