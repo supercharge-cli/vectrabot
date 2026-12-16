@@ -214,6 +214,57 @@ private fun EmptyChat(bot: Bot) {
     }
 }
 
+/** A user message with @Name tags drawn as the agent's colour dot plus its
+ *  name, so a tag reads as that agent rather than as raw text. */
+@Composable
+private fun UserText(text: String, bots: List<Bot>) {
+    val ordered = remember(bots) { bots.sortedByDescending { it.name.length } }
+    val spans = remember(text, ordered) { tagSpans(text, ordered) }
+    if (spans.isEmpty()) {
+        Text(text, color = Color.White, fontSize = 15.sp, lineHeight = 21.sp)
+        return
+    }
+    FlowRow(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        var at = 0
+        spans.forEach { span ->
+            if (span.start > at) Text(text.substring(at, span.start), color = Color.White, fontSize = 15.sp, lineHeight = 21.sp)
+            Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(parseHex(span.color, Color.White)))
+                Text(span.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 4.dp))
+            }
+            at = span.end
+        }
+        if (at < text.length) Text(text.substring(at), color = Color.White, fontSize = 15.sp, lineHeight = 21.sp)
+    }
+}
+
+private data class TagSpan(val start: Int, val end: Int, val name: String, val color: String)
+
+/** Finds @Name tags for the given agents, longest name first so a shorter
+ *  name cannot swallow the start of a longer one. */
+private fun tagSpans(text: String, bots: List<Bot>): List<TagSpan> {
+    val out = mutableListOf<TagSpan>()
+    var i = 0
+    while (i < text.length) {
+        val at = text[i]
+        if (at == '@' && (i == 0 || text[i - 1].isWhitespace())) {
+            val rest = text.substring(i + 1)
+            val bot = bots.firstOrNull { b -> b.name.isNotBlank() && rest.startsWith(b.name, ignoreCase = true) }
+            if (bot != null) {
+                val end = i + 1 + bot.name.length
+                val after = text.getOrNull(end)
+                if (after == null || !after.isLetterOrDigit()) {
+                    out += TagSpan(i, end, bot.name, bot.color)
+                    i = end
+                    continue
+                }
+            }
+        }
+        i++
+    }
+    return out
+}
+
 @Composable
 private fun WorkingRow(bot: Bot, messages: List<BotMessage>, label: String? = null) {
     val pulse = rememberInfiniteTransition(label = "work")
@@ -253,7 +304,7 @@ private fun MessageView(
     if (m.fromUser) {
         Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.End) {
             Box(Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)).background(Vx.accent).padding(horizontal = 14.dp, vertical = 10.dp)) {
-                SelectionContainer { Text(m.text, color = Color.White, fontSize = 15.sp, lineHeight = 21.sp) }
+                SelectionContainer { UserText(m.text, state.bots) }
             }
             Row(Modifier.padding(top = 3.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(clockTime(m.at), color = Vx.text3, fontSize = 11.sp)
@@ -688,8 +739,9 @@ private fun Composer(state: BotsState, session: SessionInfo, onSend: (String) ->
                         val insert = item.label + " "
                         field = TextFieldValue(draft.replaceRange(at, cursor, insert), TextRange(at + insert.length))
                     }.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("@", color = Vx.accentHi, modifier = Modifier.padding(end = 10.dp))
-                        Text(item.label.drop(2).dropLast(1), color = Vx.text, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // The agent's own colour and name, so a tag reads as that agent.
+                        Box(Modifier.size(9.dp).clip(CircleShape).background(parseHex(item.color, Vx.text3)))
+                        Text(item.name, color = Vx.text, modifier = Modifier.weight(1f).padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(item.kind, color = Vx.text3, fontSize = 12.sp)
                     }
                 }

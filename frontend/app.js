@@ -746,9 +746,31 @@ function receiptFor(m, list, i) {
   const seen = list.slice(i + 1).some((row) => row.role !== "user");
   return h("span", { class: "receipt" + (seen ? " seen" : "") }, seen ? "Seen" : "Sent");
 }
+/** A user bubble with @Name tags drawn as chips instead of bare text. */
+function userText(text) {
+  const bots = (state.bots || []).slice().sort((a, b) => (b.name || "").length - (a.name || "").length);
+  const nodes = [];
+  let i = 0;
+  const find = (at) => bots.find((b) => b.name && text.slice(at).toLowerCase().startsWith(("@" + b.name).toLowerCase()));
+  while (i < text.length) {
+    if (text[i] === "@" && (i === 0 || /\s/.test(text[i - 1]))) {
+      const bot = find(i);
+      if (bot) {
+        nodes.push(h("span", { class: "tag-chip", style: { "--c": bot.color || "#3a3a40" } }, h("span", { class: "mention-dot", style: { "--c": bot.color || "#3a3a40" } }), bot.name));
+        i += bot.name.length + 1;
+        continue;
+      }
+    }
+    const next = text.indexOf("@", i + 1);
+    const stop = next < 0 ? text.length : next;
+    nodes.push(document.createTextNode(text.slice(i, stop)));
+    i = stop;
+  }
+  return nodes;
+}
 function renderMessage(m, list, i) {
   const wrap = (cls, ...kids) => h("div", { class: "msg " + cls, id: "m-" + m.id }, ...kids);
-  if (m.role === "user") return wrap("user", h("div", { class: "user-col" }, h("div", { class: "bubble" }, m.text), h("div", { class: "meta-line" }, clock(m.at), receiptFor(m, list, i))));
+  if (m.role === "user") return wrap("user", h("div", { class: "user-col" }, h("div", { class: "bubble" }, ...userText(m.text)), h("div", { class: "meta-line" }, clock(m.at), receiptFor(m, list, i))));
   switch (m.kind) {
     case "text": {
       const shots = [];
@@ -1160,7 +1182,7 @@ function renderMentions(pal, keepIndex) {
   pal.replaceChildren(...palette.items.map((c,i) => h("button", {
     type:"button", class:i === palette.index ? "on" : "",
     onmousedown:e => e.preventDefault(), onclick:() => pickCommand(c)
-  }, h("span",{class:"mention-mark"},"@"), h("span",{class:"grow"},c.label.slice(2,-1)), h("span",{class:"desc"},c.kind))));
+  }, h("span", { class: "mention-dot", style: { "--c": c.color || "#3a3a40" } }), h("span",{class:"grow"},c.name || c.label.slice(1)), h("span",{class:"desc"},c.kind))));
   pal.querySelector(".on")?.scrollIntoView({block:"nearest"});
   return true;
 }
@@ -1184,6 +1206,7 @@ function pickCommand(c) {
     const start = prompt.value.slice(0,end).lastIndexOf("@");
     if (start < 0) return;
     prompt.setRangeText(c.label + " ", start, end, "end");
+    $("#palette").hidden = true;
     updateComposer();
     prompt.focus();
     return;

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"unicode"
 )
 
 type mention struct {
@@ -15,6 +16,7 @@ type mention struct {
 	Kind    string `json:"kind"`
 	Name    string `json:"name"`
 	Label   string `json:"label"`
+	Color   string `json:"color,omitempty"`
 	profile botRecord
 }
 
@@ -22,7 +24,7 @@ func (h *botHub) mentions() []mention {
 	items := []mention{}
 	h.store.mu.Lock()
 	for _, b := range h.store.bots {
-		items = append(items, mention{ID: b.ID, Name: b.Name, Kind: "Bot", profile: *b})
+		items = append(items, mention{ID: b.ID, Name: b.Name, Kind: "Bot", Color: b.Color, profile: *b})
 	}
 	h.store.mu.Unlock()
 	if h.routines != nil {
@@ -45,13 +47,59 @@ func (h *botHub) mentions() []mention {
 		counts[m.Name]++
 	}
 	for i, m := range items {
-		label := strings.ReplaceAll(m.Name, "}", "）")
+		label := m.Name
 		if counts[m.Name] > 1 {
 			label += " · " + m.ID
 		}
-		items[i].Label = "@{" + label + "}"
+		items[i].Label = "@" + label
 	}
 	return items
+}
+
+// mentionIn reports whether text tags the given mention. Names may contain
+// spaces, so a tag only counts when no longer name covers the same span:
+// "@Code Review" must not also tag a bot called "Code". Legacy @{Name} text
+// still matches so threads written before tags lost their braces keep working.
+func mentionIn(text string, m mention, all []mention) bool {
+	if m.Name == "" {
+		return false
+	}
+	if strings.Contains(text, "@{"+strings.ReplaceAll(m.Name, "}", "）")+"}") {
+		return true
+	}
+	lower := strings.ToLower(text)
+	needle := "@" + strings.ToLower(m.Name)
+	for at := strings.Index(lower, needle); at >= 0; {
+		end := at + len(needle)
+		if (end == len(lower) || !isNameRune(rune(lower[end]))) && !coveredByLongerName(lower, at, m.Name, all) {
+			return true
+		}
+		next := strings.Index(lower[at+1:], needle)
+		if next < 0 {
+			break
+		}
+		at += 1 + next
+	}
+	return false
+}
+
+// coveredByLongerName reports whether a longer mention name also matches at
+// this position, in which case that mention owns the tag.
+func coveredByLongerName(lower string, at int, name string, all []mention) bool {
+	for _, other := range all {
+		if len(other.Name) <= len(name) {
+			continue
+		}
+		needle := "@" + strings.ToLower(other.Name)
+		if strings.HasPrefix(lower[at:], needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNameRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_'
 }
 
 func (h *botHub) serveMentions(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +113,7 @@ func (h *botHub) collaborativeTurn(ctx context.Context, in rustChatInput, system
 	var peers []mention
 	var roster []string
 	for _, m := range items {
-		tagged := strings.Contains(in.Message, m.Label)
+		tagged := mentionIn(in.Message, m, items)
 		if m.Kind != "Bot" {
 			if tagged {
 				system += fmt.Sprintf("\nReferenced %s %q (ID %s). A reference alone does not authorize execution or installation. Verify availability before use.", m.Kind, m.Name, m.ID)

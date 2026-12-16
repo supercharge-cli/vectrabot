@@ -17,11 +17,17 @@ try {
   draft.value="Consult @";
   draft.dispatchEvent(new Event("input"));
   await waitFor(()=>document.querySelectorAll("#palette button").length===3);
+  // Each row shows the agent's colour dot and its name, with the kind on the right.
+  const rows=[...document.querySelectorAll("#palette button")];
+  if(!rows.every(r=>r.querySelector(".mention-dot"))) throw Error("mention rows need a colour dot");
+  if(!rows.every(r=>r.querySelector(".desc"))) throw Error("mention rows need a kind label");
+  if(rows.some(r=>r.textContent.includes("{"))) throw Error("mention rows must not show braces");
   draft.value="Consult @rev";
   draft.dispatchEvent(new Event("input"));
   if(document.querySelectorAll("#palette button").length!==1) throw Error("mention filtering");
   draft.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
-  if(draft.value!=="Consult @{Code Review} ") throw Error("mention insertion");
+  // The composer gets the bare tag, not a braced one.
+  if(draft.value!=="Consult @Code Review ") throw Error("mention insertion: "+draft.value);
   draft.value="";
   draft.dispatchEvent(new Event("input"));
   const launcher=await waitFor(()=>Array.from(document.querySelectorAll("#composer-foot button")).find(b=>b.textContent==="Rust preview"));
@@ -57,7 +63,7 @@ const server=createServer(async(req,res)=>{
   const json=(body,status=200)=>{res.writeHead(status,{"content-type":"application/json"});res.end(JSON.stringify(body));};
   if(route==="/api/instances/fixture/attach") return json({url:base, token:"fixture-credential-only"});
   if(route==="/api/bots") return json({bots:[{id:"fixture",name:"Fixture",main:true,threadId:"trial",tasks:[{threadId:"trial",title:"Local preview"}]}]});
-  if(route==="/api/mentions") return json({items:["Code Review","Daily check","GitHub"].map((name,i)=>({id:String(i),kind:["Bot","Routine","Plugin"][i],name,label:"@{"+name+"}"}))});
+  if(route==="/api/mentions") return json({items:["Code Review","Daily check","GitHub"].map((name,i)=>({id:String(i),kind:["Bot","Routine","Plugin"][i],name,label:"@"+name}))});
   if(route==="/api/events") return res.writeHead(204).end();
   if(route.endsWith("/computer/handoff")) return json({ok:true,handoff:true});
   if(route.endsWith("/computer/vnc-ticket")) return json({wsUrl:base.replace("http:","ws:")+"/fixture"});

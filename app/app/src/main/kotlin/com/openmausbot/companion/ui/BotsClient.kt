@@ -392,9 +392,9 @@ internal class BotsClient(
         }
     }
 
-    data class Mention(val id: String, val kind: String, val name: String, val label: String)
+    data class Mention(val id: String, val kind: String, val name: String, val label: String, val color: String = "")
     fun mentions(): List<Mention> = call("GET", "/api/mentions").optJSONArray("items").mapObjects {
-        Mention(it.str("id"), it.str("kind"), it.str("name"), it.str("label"))
+        Mention(it.str("id"), it.str("kind"), it.str("name"), it.str("label"), it.str("color"))
     }
 
     fun routines(): List<Routine> = call("GET", "/api/routines").optJSONArray("routines").mapObjects(::parseRoutine)

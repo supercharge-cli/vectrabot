@@ -477,6 +477,11 @@ dialog.wide { width: min(820px, calc(100vw - 32px)); }
 .info-desc { color: var(--text-2); font-size: 12.5px; margin: 4px 0 0; text-align: center; max-width: 260px; }
 
 .palette .mention-mark { color: var(--accent); font-weight: 650; margin-right: 9px; }
+/* A workspace agent in the picker and in a tagged message: its colour dot plus
+   its name, so a tag reads as the agent rather than as raw @text. */
+.palette .mention-dot, .tag-chip .mention-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c, #3a3a40); flex: 0 0 auto; }
+.palette .mention-dot { margin-right: 9px; }
+.tag-chip { display: inline-flex; align-items: center; gap: 5px; padding: 1px 7px 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--c, #3a3a40) 26%, transparent); font-weight: 600; }
 .palette button .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .peer-chat { max-width: 100%; color: var(--text); border: 1px solid var(--line); border-radius: 12px; }
 .peer-chat summary { cursor: pointer; color: var(--accent); padding: 10px 14px; font-size: 13px; }

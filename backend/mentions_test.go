@@ -31,17 +31,18 @@ esac
 	b := body["bots"].([]any)[0].(map[string]any)
 	e.do("POST", "/api/bots", `{"id":"reviewer","name":"Code Review","instructions":"private-profile"}`)
 	_, list := e.do("GET", "/api/mentions", "")
-	if strings.Contains(fmt.Sprint(list), "private-profile") || !strings.Contains(fmt.Sprint(list), "@{Code Review}") {
+	if strings.Contains(fmt.Sprint(list), "private-profile") || !strings.Contains(fmt.Sprint(list), "@Code Review") || strings.Contains(fmt.Sprint(list), "@{") {
 		t.Fatal("wrong public mention data")
 	}
-	for _, question := range []string{"Ask @{Code Review} about this", "ask automatically"} {
+	// A bare @Name tag, the older @{Name} form, and the model's own auto-ask all resolve.
+	for _, question := range []string{"Ask @Code Review about this", "ask @{Code Review} about it", "ask automatically"} {
 		e.do("POST", "/api/bots/"+b["id"].(string)+"/messages", fmt.Sprintf(`{"text":%q}`, question))
 		e.waitFor("peer advice", textContains("Use the green build."))
 		e.waitFor("owner synthesis", textContains("I heard back."))
 		e.waitFor("done", turnDone)
 	}
 	_, page := e.do("GET", "/api/threads/"+b["threadId"].(string)+"/messages", "")
-	if strings.Count(fmt.Sprint(page["messages"]), "kind:consultation") != 2 {
+	if strings.Count(fmt.Sprint(page["messages"]), "kind:consultation") != 3 {
 		t.Fatal("missing saved exchange")
 	}
 }
