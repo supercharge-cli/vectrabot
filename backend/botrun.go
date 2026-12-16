@@ -37,6 +37,12 @@ type botHub struct {
 	rustChat    *rustChatBridge
 	rustCancels map[string]context.CancelFunc // guarded by store.mu
 
+	// workers tracks background workspace jobs so a thread can keep chatting
+	// while one runs. workerCancels stops a job on request. Both guarded by
+	// store.mu.
+	workers       map[string]*workerRun
+	workerCancels map[string]context.CancelFunc
+
 	// routines drops a deleted bot's schedules; set once routes are wired.
 	routines *routineStore
 
@@ -65,6 +71,13 @@ type pendingRequest struct {
 	answer    chan json.RawMessage
 }
 
+// workerRun is one background workspace job.
+type workerRun struct {
+	task      string
+	botID     string
+	startedAt time.Time
+}
+
 // threadLive is the in-memory state of an open session.
 type threadLive struct {
 	review        *workerReview
@@ -87,7 +100,7 @@ type threadLive struct {
 }
 
 func newBotHub(root string, store *botStore, events *eventHub) *botHub {
-	h := &botHub{store: store, events: events, root: root, runtimes: map[string]*botRuntime{}, live: map[string]*threadLive{}, turning: map[string]bool{}, queues: map[string][]queuedMessage{}, lastOptions: map[string]json.RawMessage{}}
+	h := &botHub{store: store, events: events, root: root, runtimes: map[string]*botRuntime{}, live: map[string]*threadLive{}, turning: map[string]bool{}, queues: map[string][]queuedMessage{}, lastOptions: map[string]json.RawMessage{}, workers: map[string]*workerRun{}, workerCancels: map[string]context.CancelFunc{}}
 	if os.Getenv("VECTRABOT_RUST_NORMAL_CHAT") == "1" {
 		h.rustChat = newRustChatBridge(root)
 		h.rustCancels = make(map[string]context.CancelFunc)
@@ -151,6 +164,10 @@ func (h *botHub) replaceableLocked(rt *botRuntime) bool {
 
 func (h *botHub) runtimeBusyLocked(rt *botRuntime) bool {
 	for _, tid := range rt.sessions {
+		// A background workspace job holds no turn but still owns the process.
+		if h.workers[tid] != nil {
+			return true
+		}
 		if l := h.live[tid]; h.turning[tid] || (l != nil && len(l.pending) > 0) {
 			return true
 		}
@@ -549,6 +566,11 @@ func (h *botHub) rememberOptionsLocked(threadID string, raw json.RawMessage) {
 // sessionState is what the apps show around the composer.
 func (h *botHub) sessionStateLocked(threadID string) map[string]any {
 	state := map[string]any{"threadId": threadID, "open": false, "busy": h.turning[threadID]}
+	// A background job leaves the composer free, so it is reported separately
+	// from busy: the apps can show a job running while chat still works.
+	if run := h.workers[threadID]; run != nil {
+		state["job"] = map[string]any{"task": run.task, "startedAt": run.startedAt.UnixMilli()}
+	}
 	t := h.store.threads[threadID]
 	if t != nil {
 		state["mode"] = t.Mode
@@ -746,6 +768,10 @@ func (h *botHub) runTurn(threadID, text string) {
 			return
 		}
 	}
+	if worker {
+		h.startWorker(threadID, text)
+		return
+	}
 	rt, live, err := h.openSession(ctx, threadID)
 	if err != nil {
 		h.finishTurn(threadID, nil, "", err)
@@ -800,6 +826,136 @@ func (h *botHub) runTurn(threadID, text string) {
 	h.finishTurn(threadID, live, result.StopReason, err)
 }
 
+// startWorker runs a workspace job on its own lane so the thread stays free
+// for chat. The person gets an acknowledgement, then Vectra keeps answering
+// while the worker runs; the worker's result arrives as a separate message.
+func (h *botHub) startWorker(threadID, task string) {
+	h.store.mu.Lock()
+	thread := h.store.threads[threadID]
+	if thread == nil {
+		h.store.mu.Unlock()
+		return
+	}
+	if h.workers[threadID] != nil {
+		h.store.mu.Unlock()
+		return
+	}
+	ack := "On it — I'll report back here when the workspace job finishes."
+	h.appendLocked(threadID, &message{Role: "bot", Kind: "text", Text: ack})
+	_ = h.store.saveThreadLocked(threadID)
+	botID := thread.BotID
+	h.workers[threadID] = &workerRun{task: task, startedAt: time.Now(), botID: botID}
+	delete(h.turning, threadID)
+	h.store.mu.Unlock()
+
+	// The turn ends here so the composer is free: the person can keep talking
+	// to Vectra while the job runs.
+	h.publishTurn(threadID, false, "", "")
+	h.publishSession(threadID)
+	go h.runWorker(threadID, botID, task)
+}
+
+// runWorker performs one workspace job. It keeps no claim on turning, so a
+// chat message during the job is answered immediately instead of waiting.
+func (h *botHub) runWorker(threadID, botID, task string) {
+	ctx, cancel := context.WithTimeout(context.Background(), botTurnTimeout())
+	defer cancel()
+
+	h.store.mu.Lock()
+	if h.workerCancels == nil {
+		h.workerCancels = map[string]context.CancelFunc{}
+	}
+	h.workerCancels[threadID] = cancel
+	h.store.mu.Unlock()
+	defer func() {
+		h.store.mu.Lock()
+		delete(h.workerCancels, threadID)
+		h.store.mu.Unlock()
+	}()
+
+	rt, live, err := h.openSession(ctx, threadID)
+	if err != nil {
+		h.finishWorker(threadID, err, "")
+		return
+	}
+
+	h.store.mu.Lock()
+	thread := h.store.threads[threadID]
+	if thread == nil {
+		h.store.mu.Unlock()
+		h.finishWorker(threadID, errNotFound, "")
+		return
+	}
+	bot := h.store.botLocked(thread.BotID)
+	blocks := []map[string]any{}
+	if !thread.Primed {
+		if intro := botIntro(bot, h.store.botFilesDir(bot.ID)); intro != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": intro})
+		}
+		thread.Primed = true
+		_ = h.store.saveLocked()
+	}
+	if h.rustChat != nil {
+		live.review = &workerReview{}
+	}
+	live.textMsg, live.thoughtMsg, live.todoMsg = "", "", ""
+	live.before = snapshotTree(h.root)
+	blocks = append(blocks, map[string]any{"type": "text", "text": "You are a private Supercharge worker for this workspace. Report to Vectra, not directly to the user. Use structured questions for missing information. End with a concise report of changes, tests, links and unresolved issues. Never include credentials. You have the workspace shell, so answer questions about the machine by running the commands yourself (uname, lscpu, free, df) and report the real output rather than explaining that you cannot access it."})
+	blocks = append(blocks, map[string]any{"type": "text", "text": botCommandBrief()})
+	blocks = append(blocks, map[string]any{"type": "text", "text": workerConversationContext(h.store.messagesLocked(threadID))})
+	blocks = append(blocks, map[string]any{"type": "text", "text": task})
+	sessionID := live.sessionID
+	h.store.mu.Unlock()
+	h.publishSession(threadID)
+
+	var result struct {
+		StopReason string `json:"stopReason"`
+	}
+	err = rt.conn.call(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": blocks}, &result)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		_ = rt.conn.notifyAgent("session/cancel", map[string]string{"sessionId": sessionID})
+		err = errors.New("the workspace job timed out")
+	}
+	var reportErr error
+	if err == nil && h.rustChat != nil && result.StopReason != "cancelled" {
+		reportErr = h.reviewWorker(ctx, threadID, live, task, result.StopReason)
+	}
+	h.finishWorker(threadID, err, result.StopReason)
+	_ = reportErr
+}
+
+// finishWorker posts the outcome and clears the run, leaving the thread ready
+// for the next chat turn or job.
+func (h *botHub) finishWorker(threadID string, err error, stopReason string) {
+	h.store.mu.Lock()
+	defer h.store.mu.Unlock()
+	run := h.workers[threadID]
+	delete(h.workers, threadID)
+	if live := h.live[threadID]; live != nil {
+		live.review = nil
+		h.flushLocked(threadID, live)
+		if live.before != nil {
+			if changes := diffTree(live.before, snapshotTree(h.root)); len(changes) > 0 {
+				h.appendLocked(threadID, &message{Role: "bot", Kind: "changes", Changes: changes})
+			}
+			live.before = nil
+		}
+	}
+	switch {
+	case err != nil:
+		note := turnErrorMessage(err)
+		note.Text = "The workspace job stopped: " + note.Text
+		h.appendLocked(threadID, note)
+	case stopReason == "cancelled":
+		h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "The workspace job was stopped."})
+	}
+	if run != nil && errors.Is(err, context.Canceled) {
+		h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "The workspace job was cancelled."})
+	}
+	_ = h.store.saveThreadLocked(threadID)
+	h.publishSession(threadID)
+}
+
 // botIntro is the first block of a new session: who the bot is.
 func botIntro(bot *botRecord, filesDir string) string {
 	if bot == nil {
@@ -850,10 +1006,13 @@ func botCommandBrief() string {
 func (h *botHub) finishTurn(threadID string, live *threadLive, stopReason string, err error) {
 	h.store.mu.Lock()
 	var next queuedMessage
-	if live == nil {
+	// A background job owns this thread's live state. A chat turn finishing
+	// must not flush or clear it, or the worker's stream would be cut off.
+	ownedByWorker := h.workers[threadID] != nil && live == nil
+	if live == nil && !ownedByWorker {
 		live = h.live[threadID]
 	}
-	if live != nil {
+	if live != nil && !ownedByWorker {
 		live.review = nil
 		h.flushLocked(threadID, live)
 		if live.before != nil {
@@ -947,6 +1106,12 @@ func (h *botHub) publishTurn(threadID string, busy bool, stopReason, errText str
 // interrupt cancels the running turn and anything the agent was waiting on.
 func (h *botHub) interrupt(threadID string) error {
 	h.store.mu.Lock()
+	if cancel := h.workerCancels[threadID]; cancel != nil {
+		delete(h.queues, threadID)
+		cancel()
+		h.store.mu.Unlock()
+		return nil
+	}
 	if cancel := h.rustCancels[threadID]; cancel != nil {
 		delete(h.queues, threadID)
 		cancel()

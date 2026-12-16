@@ -100,6 +100,8 @@ internal data class SessionInfo(
     val commands: List<AgentCommand>,
     val usedTokens: Long,
     val maxTokens: Long,
+    /** Set while a workspace job runs on its own lane; the composer stays usable. */
+    val job: String = "",
 ) {
     companion object { val Empty = SessionInfo("", false, false, 0, "default", emptyList(), emptyList(), emptyList(), 0, 0) }
 }
@@ -189,6 +191,7 @@ internal fun parseSession(o: JSONObject): SessionInfo {
         threadId = o.str("threadId"), open = o.optBoolean("open"), busy = o.optBoolean("busy"), queued = o.optInt("queued"),
         mode = o.str("mode").ifBlank { "default" }, modes = modes, options = options, commands = commands,
         usedTokens = usage?.optLong("usedTokens") ?: 0, maxTokens = usage?.optLong("maxTokens") ?: 0,
+        job = o.optJSONObject("job")?.str("task").orEmpty(),
     )
 }
 

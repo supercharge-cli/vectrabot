@@ -180,6 +180,10 @@ internal fun BotChatPane(state: BotsState, onProviders: () -> Unit, onNotice: (S
             if (session.busy && !streaming) item(key = "working-status") {
                 WorkingRow(bot, messages)
             }
+            // A job on its own lane: surfaced without blocking the composer.
+            if (!session.busy && session.job.isNotBlank()) item(key = "job-status") {
+                WorkingRow(bot, messages, label = "${bot.name} is working on the job — ask me anything meanwhile")
+            }
         }
         Composer(state, session, onSend = { text ->
             act {
@@ -212,12 +216,12 @@ private fun EmptyChat(bot: Bot) {
 }
 
 @Composable
-private fun WorkingRow(bot: Bot, messages: List<BotMessage>) {
+private fun WorkingRow(bot: Bot, messages: List<BotMessage>, label: String? = null) {
     val pulse = rememberInfiniteTransition(label = "work")
     val scale by pulse.animateFloat(0.86f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "work-scale")
     Row(Modifier.padding(start = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         BotFace(bot, 22.dp, modifier = Modifier.scale(scale))
-        Text(activityLine(messages, bot), color = Vx.text2, fontSize = 14.sp)
+        Text(label ?: activityLine(messages, bot), color = Vx.text2, fontSize = 14.sp)
     }
 }
 

@@ -51,14 +51,15 @@ esac
 	e.waitFor("Vectra reply", textContains("I will use the title Chief."))
 	e.waitFor("chat ends", turnDone)
 	e.do("POST", path, `{"text":"Build it."}`)
-	e.waitFor("handoff", textContains("supervising the workspace job"))
+	// Vectra acknowledges at once and keeps the thread usable; the worker runs
+	// on its own lane and reports back separately.
+	e.waitFor("handoff", textContains("report back here when the workspace job finishes"))
 	e.waitFor("supervised result", func(f map[string]any) bool {
 		if textContains("Worker received")(f) {
 			t.Fatal("worker narration leaked")
 		}
 		return textContains("Vectra reviewed the result.")(f)
 	})
-	e.waitFor("worker ends", turnDone)
 }
 
 func TestWorkerConversationBoundsLongHistory(t *testing.T) {

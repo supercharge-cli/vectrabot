@@ -731,10 +731,12 @@ function renderWorking() {
   const s = state.sessions.get(state.threadId); const list = state.messages.get(state.threadId) || [];
   const last = list[list.length - 1];
   const busy = !!s?.busy;
+  // A background job runs on its own lane: show it, but leave the composer be.
+  const job = s?.job;
   const streaming = busy && last && last.role === "bot" && last.kind === "text";
   const waiting = last?.kind === "request" && last.request?.state === "pending";
-  w.hidden = !busy || streaming || waiting;
-  if (!w.hidden) $("#working-text").textContent = activityText(list, currentBot());
+  w.hidden = (!busy && !job) || streaming || waiting;
+  if (!w.hidden) $("#working-text").textContent = job ? `${currentBot()?.name || "The bot"} is working on the job — ask me anything meanwhile` : activityText(list, currentBot());
   $$(".msg.agent .caret").forEach((c) => c.remove());
   if (busy && last?.kind === "text" && last.role === "bot") { const el = document.getElementById("m-" + last.id); const body = el?.querySelector(".body"); if (body) body.innerHTML = markdown(last.text, { streaming: true }); }
 }
