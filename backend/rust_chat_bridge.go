@@ -123,7 +123,10 @@ func (b *rustChatBridge) rpc(ctx context.Context, method string, params any, ove
 	var output boundedChatReply
 	cmd := exec.CommandContext(ctx, b.bin, "serve")
 	cmd.Dir = b.root
-	cmd.Env = append(childEnv(overlay), "VECTRA_CHAT_DB="+b.db, "VECTRA_SUPERCHARGE_BIN="+superchargeBinary())
+	// The model-only chat bridge is opt-in inside the CLI. Without this the
+	// agent advertises vectraChatModelOnlyVersion: null and every chat.send
+	// is rejected, which is what "did not return a reply" really meant.
+	cmd.Env = append(childEnv(overlay), "VECTRA_CHAT_DB="+b.db, "VECTRA_SUPERCHARGE_BIN="+superchargeBinary(), "SUPERCHARGE_VECTRA_MODEL_ONLY=1")
 	cmd.Stdin = bytes.NewReader(append(body, '\n'))
 	cmd.Stdout = &output
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

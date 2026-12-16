@@ -107,7 +107,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-private val permLabels = mapOf("ask" to "Ask before edits", "auto" to "Auto", "always-approve" to "Always approve")
 
 /** The chat with one bot's thread: messages, agent requests and the composer. */
 @Composable
@@ -718,7 +717,9 @@ private fun Composer(state: BotsState, session: SessionInfo, onSend: (String) ->
             if (session.busy && !canSend) RoundIcon(Icons.Default.Close, "Stop", Vx.text, Vx.raised2, Modifier.testTag("stop")) { onStop() }
             else RoundIcon(Icons.Default.Send, "Send", Color.White, if (canSend) Vx.accent else Vx.raised2, Modifier.testTag("send"), enabled = canSend) { onSend(draft.trim()); field = TextFieldValue("") }
         }
-        val opts = session.options.filterNot { it.id == "context_window" }
+        // Vectra sizes its own context and always approves, so neither control
+        // has anything to choose.
+        val opts = session.options.filterNot { it.id == "context_window" || it.id == "permission_mode" }
         if (opts.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 6.dp, start = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             opts.forEach { o -> OptionChip(o, onOption) }
         }
@@ -730,7 +731,6 @@ private fun OptionChip(o: ConfigOption, onOption: (String, String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val cur = o.choices.firstOrNull { it.value == o.current }
     val label = when (o.id) {
-        "permission_mode" -> permLabels[o.current] ?: cur?.name ?: o.current
         "context_window" -> if (o.current == "auto") "Context auto" else "Context ${cur?.name ?: o.current}"
         else -> cur?.name ?: o.current
     }

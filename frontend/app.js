@@ -1072,8 +1072,9 @@ function renderComposer() {
   for (const o of opts) {
     if (o.type && o.type !== "select") continue;
     // Vectra sizes its own context window, so the composer leaves that control
-    // out; it stays available under provider settings.
-    if (o.id === "context_window") continue;
+    // out; it stays available under provider settings. Permissions are always
+    // approve, so that chip has nothing to choose.
+    if (o.id === "context_window" || o.id === "permission_mode") continue;
     const cur = (o.options || []).find((x) => x.value === o.currentValue);
     const label = o.id === "permission_mode" ? ({ ask: "Ask before edits", auto: "Auto", "always-approve": "Always approve" }[o.currentValue] || cur?.name) : (cur?.name || o.currentValue);
     parts.push(h("button", { class: "foot-opt", type: "button", "data-option": o.id, title: o.name || o.id, onclick: (e) => { e.stopPropagation(); openOptionMenu(o.id, e.currentTarget); } }, label, h("span", { html: icon("down", "sm") })));
@@ -1301,13 +1302,12 @@ function renderSettings() {
     ...state.models.map((m) => h("option", { value: m.modelId }, m.name || m.modelId)));
   if (want && !state.models.some((m) => m.modelId === want)) sel.append(h("option", { value: want }, want));
   sel.value = want;
-  $("#set-permission").value = bot.settings?.permissionMode || "ask";
   $("#set-mode").value = bot.settings?.mode || "default";
 }
 $("#settings-form").onsubmit = async (e) => {
   e.preventDefault(); const bot = currentBot(); if (!bot) return;
   const btn = e.submitter; btn?.classList.add("loading");
-  const body = { model: $("#set-model").value, permissionMode: $("#set-permission").value, mode: $("#set-mode").value };
+  const body = { model: $("#set-model").value, mode: $("#set-mode").value };
   try {
     const out = await api(`/api/bots/${enc(bot.id)}/settings`, "PATCH", body); mergeBot(out.bot);
     // The open thread follows the new model and permissions right away.

@@ -190,7 +190,6 @@ internal fun BotInfoPanel(state: BotsState, onBack: () -> Unit, onEdit: () -> Un
     var files by remember { mutableStateOf(listOf<BotsClient.LibraryFile>()) }
     var folder by remember { mutableStateOf("") }
     var workspace by remember { mutableStateOf(listOf<BotsClient.WorkspaceEntry>()) }
-    var perm by remember(bot.id) { mutableStateOf(bot.settings.permissionMode) }
     var mode by remember(bot.id) { mutableStateOf(bot.settings.mode) }
     var model by remember(bot.id) { mutableStateOf(bot.settings.model) }
     LaunchedEffect(bot.id) {
@@ -249,7 +248,6 @@ internal fun BotInfoPanel(state: BotsState, onBack: () -> Unit, onEdit: () -> Un
                 }
                 SectionBox("Settings", Icons.Default.Settings) {
                     Picker("Model", model, listOf(ConfigChoice("", "Workspace default")) + models.ifEmpty { if (model.isNotBlank()) listOf(ConfigChoice(model, model)) else emptyList() }) { model = it }
-                    Picker("Permissions", perm, listOf(ConfigChoice("ask", "Ask before edits and commands"), ConfigChoice("auto", "Auto: approve edits"), ConfigChoice("always-approve", "Always approve"))) { perm = it }
                     Picker("New threads start in", mode, listOf(ConfigChoice("default", "Default mode"), ConfigChoice("plan", "Plan mode"), ConfigChoice("ask", "Ask mode"))) { mode = it }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         QuietButton("Providers", Icons.Default.Lock, onClick = onProviders)
@@ -257,12 +255,11 @@ internal fun BotInfoPanel(state: BotsState, onBack: () -> Unit, onEdit: () -> Un
                         PrimaryButton("Save") {
                             scope.launch {
                                 try {
-                                    val b = withContext(Dispatchers.IO) { state.client.updateBot(bot.id, JSONObject().put("model", model).put("permissionMode", perm).put("mode", mode)) }
+                                    val b = withContext(Dispatchers.IO) { state.client.updateBot(bot.id, JSONObject().put("model", model).put("mode", mode)) }
                                     state.mergeBot(b)
                                     val tid = state.threadId
                                     if (tid.isNotBlank() && state.session.open) withContext(Dispatchers.IO) {
                                         if (model.isNotBlank()) runCatching { state.client.setOption(tid, "model", model) }
-                                        runCatching { state.client.setOption(tid, "permission_mode", perm) }
                                     }
                                     onNotice("Settings saved")
                                 } catch (e: CancellationException) { throw e } catch (e: Exception) { onNotice(e.message ?: "Couldn't save") }

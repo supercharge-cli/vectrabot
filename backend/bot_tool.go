@@ -72,6 +72,10 @@ func (h *botHub) serveToolBots(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 		return
 	}
+	if r.Method == http.MethodPost && r.URL.Query().Get("to") != "" {
+		h.askPeer(w, r)
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
@@ -109,8 +113,78 @@ func (h *botHub) serveToolBots(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"bot": map[string]string{"id": id, "name": botName}})
 }
 
-// deleteBotForTool removes a bot by id or exact name and reports a status the
-// calling agent can read back.
+// askPeer sends a line to another bot's thread and returns that bot's reply.
+// This is the cross-bot messaging an agent has no other way to reach: it
+// posts into the peer's own thread, so the answer is real conversation, not a
+// paraphrase, and both sides keep a transcript of it.
+func (h *botHub) askPeer(w http.ResponseWriter, r *http.Request) {
+	to := strings.TrimSpace(r.URL.Query().Get("to"))
+	message := strings.TrimSpace(r.URL.Query().Get("message"))
+	if message == "" {
+		message = strings.TrimSpace(r.FormValue("text"))
+	}
+	if to == "" || message == "" || len(message) > 8*1024 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "to and message are required"})
+		return
+	}
+	h.store.mu.Lock()
+	var peer *botRecord
+	for _, b := range h.store.bots {
+		if strings.EqualFold(b.ID, to) || strings.EqualFold(b.Name, to) {
+			peer = b
+			break
+		}
+	}
+	if peer == nil {
+		h.store.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no bot named " + to})
+		return
+	}
+	threadID := peer.ThreadID
+	if threadID == "" {
+		threadID = h.store.newThreadLocked(peer, "").ID
+	}
+	peerName := peer.Name
+	h.store.mu.Unlock()
+
+	reply, err := h.askPeerTurn(threadID, message)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"bot": peerName, "threadId": threadID, "reply": reply})
+}
+
+// askPeerTurn posts into the peer's thread and waits for its answer. It runs
+// the same turn machinery the apps use, so the peer's reply is saved in its
+// own transcript and streamed to anyone watching that thread.
+func (h *botHub) askPeerTurn(threadID, message string) (string, error) {
+	h.store.mu.Lock()
+	if h.turning[threadID] || h.workers[threadID] != nil {
+		h.store.mu.Unlock()
+		return "", errors.New("that bot is busy; try again shortly")
+	}
+	h.turning[threadID] = true
+	before := len(h.store.messagesLocked(threadID))
+	h.store.mu.Unlock()
+
+	h.runTurn(threadID, message)
+
+	h.store.mu.Lock()
+	defer h.store.mu.Unlock()
+	list := h.store.messagesLocked(threadID)
+	var reply string
+	for _, m := range list[before:] {
+		if m.Role == "bot" && m.Kind == "text" || m.Role == "bot" && m.Kind == "notice" {
+			reply = m.Text
+		}
+	}
+	if strings.TrimSpace(reply) == "" {
+		return "", errors.New("that bot did not answer")
+	}
+	return reply, nil
+}
+
 func (h *botHub) deleteBotForTool(id string) (string, int) {
 	h.store.mu.Lock()
 	if id == "" {
@@ -164,7 +238,10 @@ func installVectraBot() (string, error) {
 		"if [ \"${1:-}\" = delete ] || [ \"${1:-}\" = remove ]; then\n" +
 		"  if [ -z \"${2:-}\" ]; then echo 'use: vectra-bot delete \"Name or id\"' >&2; exit 2; fi\n" +
 		"  curl -sS -X DELETE -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"id=$2\" -G \"$URL\"\n  exit 0\nfi\n" +
-		"if [ \"${1:-}\" != create ] || [ -z \"${2:-}\" ]; then\n  echo 'use: vectra-bot list | vectra-bot create \"Name\" \"What this bot does\" | vectra-bot delete \"Name\"' >&2\n  exit 2\nfi\n" +
+		"if [ \"${1:-}\" = ask ] || [ \"${1:-}\" = message ]; then\n" +
+		"  if [ -z \"${2:-}\" ] || [ -z \"${3:-}\" ]; then echo 'use: vectra-bot ask \"Name\" \"question\"' >&2; exit 2; fi\n" +
+		"  curl -sS -X POST -G -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"to=$2\" --data-urlencode \"message=$3\" \"$URL\"\n  exit 0\nfi\n" +
+		"if [ \"${1:-}\" != create ] || [ -z \"${2:-}\" ]; then\n  echo 'use: vectra-bot list | vectra-bot create \"Name\" \"What this bot does\" | vectra-bot delete \"Name\" | vectra-bot ask \"Name\" \"question\"' >&2\n  exit 2\nfi\n" +
 		"curl -sS -X POST -G -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"name=$2\" --data-urlencode \"instructions=${3:-}\" \"$URL\"\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		return "", err

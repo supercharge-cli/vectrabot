@@ -999,7 +999,8 @@ func botCommandBrief() string {
 	fmt.Fprintf(&b, "Create an agent with: %s create \"Name\" \"What this agent does, in one or two sentences.\"\n", path)
 	fmt.Fprintf(&b, "Delete an agent with: %s delete \"Name or id\"\n", path)
 	fmt.Fprintf(&b, "List the agents with: %s list\n", path)
-	b.WriteString("When the owner asks for a new bot, agent, researcher, browser agent or any other specialist, run the create command yourself and confirm the new agent by name. When they ask to remove one, run delete. Never print the tool token. Do not answer that you cannot create agents and do not ask where the agent should live.\n")
+	fmt.Fprintf(&b, "Ask another agent something and read its reply with: %s ask \"Name\" \"your question\"\n", path)
+	b.WriteString("When the owner asks for a new bot, agent, researcher, browser agent or any other specialist, run the create command yourself and confirm the new agent by name. When they ask to remove one, run delete. When they ask you to check with, ask, or message another agent — or tag one with @ — run ask and report what it actually said. Never print the tool token. Do not answer that you cannot reach another agent, and do not ask where the agent should live.\n")
 	return b.String()
 }
 
