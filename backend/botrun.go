@@ -76,6 +76,54 @@ type workerRun struct {
 	task      string
 	botID     string
 	startedAt time.Time
+	// state is the job's terminal state once it ends: finished, failed,
+	// cancelled or abandoned. Empty while it runs.
+	state  string
+	reason string
+	// lines is a bounded log of what the worker did, so the owner can see
+	// progress mid-run instead of only the final report.
+	lines []string
+}
+
+// logf appends one line to the job's bounded log.
+func (w *workerRun) logf(format string, args ...any) {
+	line := time.Now().Format("15:04:05") + "  " + fmt.Sprintf(format, args...)
+	w.lines = append(w.lines, line)
+	if len(w.lines) > maxJobLogLines {
+		w.lines = w.lines[len(w.lines)-maxJobLogLines:]
+	}
+}
+
+const maxJobLogLines = 200
+
+// logUpdate records one meaningful ACP update on the job's log.
+func (w *workerRun) logUpdate(u sessionUpdate) {
+	switch u.SessionUpdate {
+	case "tool_call", "tool_call_update":
+		if u.Title != nil && *u.Title != "" {
+			line := *u.Title
+			if u.Status != "" {
+				line += " — " + u.Status
+			}
+			w.logf("%s", line)
+		}
+	case "agent_message_chunk":
+		var text struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(u.Content, &text) == nil && strings.TrimSpace(text.Text) != "" {
+			w.logf("said: %s", clipLine(text.Text, 160))
+		}
+	}
+}
+
+// clipLine shortens one line for the log.
+func clipLine(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "…"
 }
 
 // threadLive is the in-memory state of an open session.
@@ -924,12 +972,33 @@ func (h *botHub) runWorker(threadID, botID, task string) {
 	_ = reportErr
 }
 
+// workerState maps how a job ended onto its terminal state. A clean stop is a
+// finished job; an error before a report means it failed, and a cancel is
+// distinct from either so "never started" cannot look like "failed".
+func workerState(err error, stopReason string) (string, string) {
+	switch {
+	case stopReason == "cancelled":
+		return "cancelled", "the job was stopped"
+	case err != nil && errors.Is(err, context.Canceled):
+		return "cancelled", "the job was cancelled"
+	case err != nil:
+		return "failed", err.Error()
+	case stopReason == "":
+		return "abandoned", "the job ended without a report"
+	default:
+		return "finished", stopReason
+	}
+}
+
 // finishWorker posts the outcome and clears the run, leaving the thread ready
 // for the next chat turn or job.
 func (h *botHub) finishWorker(threadID string, err error, stopReason string) {
 	h.store.mu.Lock()
 	defer h.store.mu.Unlock()
 	run := h.workers[threadID]
+	if run != nil {
+		run.state, run.reason = workerState(err, stopReason)
+	}
 	delete(h.workers, threadID)
 	if live := h.live[threadID]; live != nil {
 		live.review = nil
@@ -1000,6 +1069,8 @@ func botCommandBrief() string {
 	fmt.Fprintf(&b, "Delete an agent with: %s delete \"Name or id\"\n", path)
 	fmt.Fprintf(&b, "List the agents with: %s list\n", path)
 	fmt.Fprintf(&b, "Ask another agent something and read its reply with: %s ask \"Name\" \"your question\"\n", path)
+	fmt.Fprintf(&b, "Check what workspace jobs are doing, with their log tail, using: %s job\n", path)
+	b.WriteString("The job log is partial by design: it shows the steps done so far, not the outcome. Do not treat a log line or a step count as evidence a job succeeded — only the final report says that. If a job looks stuck, say so and offer to stop it.\n")
 	b.WriteString("When the owner asks for a new bot, agent, researcher, browser agent or any other specialist, run the create command yourself and confirm the new agent by name. When they ask to remove one, run delete. When they ask you to check with, ask, or message another agent — or tag one with @ — run ask and report what it actually said. Never print the tool token. Do not answer that you cannot reach another agent, and do not ask where the agent should live.\n")
 	return b.String()
 }

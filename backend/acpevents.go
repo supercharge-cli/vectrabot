@@ -79,6 +79,11 @@ func (e *botEvents) notify(method string, params json.RawMessage) {
 			return
 		}
 		publish := h.applyUpdateLocked(tid, live, u)
+		// While a job runs, keep a readable trail of what it is doing so the
+		// owner can check progress mid-run rather than waiting for the report.
+		if run := h.workers[tid]; run != nil {
+			run.logUpdate(u)
+		}
 		h.store.mu.Unlock()
 		if publish {
 			h.publishSession(tid)

@@ -31,7 +31,10 @@ type botRecord struct {
 	Title        string `json:"title"`
 	Description  string `json:"description"`
 	Instructions string `json:"instructions"`
-	Color        string `json:"color"`
+	// Memories are standing corrections the agent chose to keep, so it does
+	// not have to be taught the same thing twice.
+	Memories []string `json:"memories,omitempty"`
+	Color    string   `json:"color"`
 	// Main marks the workspace's built-in bot: always listed first, never
 	// deleted. Exactly one bot carries it.
 	Main   bool `json:"main"`
