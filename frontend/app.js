@@ -1098,7 +1098,7 @@ function renderComposer() {
     // approve, so that chip has nothing to choose.
     if (o.id === "context_window" || o.id === "permission_mode") continue;
     const cur = (o.options || []).find((x) => x.value === o.currentValue);
-    const label = o.id === "permission_mode" ? ({ ask: "Ask before edits", auto: "Auto", "always-approve": "Always approve" }[o.currentValue] || cur?.name) : (cur?.name || o.currentValue);
+    const label = cur?.name || o.currentValue;
     parts.push(h("button", { class: "foot-opt", type: "button", "data-option": o.id, title: o.name || o.id, onclick: (e) => { e.stopPropagation(); openOptionMenu(o.id, e.currentTarget); } }, label, h("span", { html: icon("down", "sm") })));
   }
   if (!opts.length && s.models?.currentModelId) parts.push(h("span", {}, s.models.currentModelId));
@@ -1333,11 +1333,10 @@ $("#settings-form").onsubmit = async (e) => {
   const body = { model: $("#set-model").value, mode: $("#set-mode").value };
   try {
     const out = await api(`/api/bots/${enc(bot.id)}/settings`, "PATCH", body); mergeBot(out.bot);
-    // The open thread follows the new model and permissions right away.
+    // The open thread follows the new model right away.
     const s = sessionOf();
     if (s.open) {
       if (body.model) await api(`/api/threads/${enc(state.threadId)}/config`, "POST", { configId: "model", value: body.model }).then((st) => state.sessions.set(state.threadId, st)).catch(() => {});
-      await api(`/api/threads/${enc(state.threadId)}/config`, "POST", { configId: "permission_mode", value: body.permissionMode }).then((st) => state.sessions.set(state.threadId, st)).catch(() => {});
       renderComposer();
     }
     $("#settings-msg").textContent = "Saved"; setTimeout(() => { $("#settings-msg").textContent = ""; }, 1500);
