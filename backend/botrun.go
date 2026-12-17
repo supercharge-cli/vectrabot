@@ -334,8 +334,11 @@ func ensureBotDesktop(botID string) botDesktop {
 	started := false
 	if info, err := os.Stat(script); err == nil && !info.IsDir() {
 		started = true
-		if owner == "main" {
-			releaseDeadDisplay(desktopForSlot(owner, 0).display)
+		// Clear a stale X lock left by an earlier boot for this bot's own
+		// display, not only for the main desktop, or the starter exits and
+		// this bot's sidecar never listens.
+		if prior := assignedDesktopSlot(owner); owner == "main" || prior > 0 {
+			releaseDeadDisplay(desktopForSlot(owner, prior).display)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		cmd := exec.CommandContext(ctx, "bash", script)
@@ -354,12 +357,13 @@ func ensureBotDesktop(botID string) botDesktop {
 				slot = n
 			}
 		}
+		// No slot means the image never started a private desktop for this
+		// bot (the starter writes the slot file before it launches anything).
+		// A hashed port has nothing listening on it, and the worker's desktop
+		// handshake then fails before the bot can do any work, so stay on the
+		// live main desktop instead.
 		if slot == 0 {
-			sum := 0
-			for _, r := range owner {
-				sum += int(r)
-			}
-			slot = 1 + sum%300
+			log.Printf("desktop for %s has no slot; using the main desktop", owner)
 		}
 	}
 	desk := desktopForSlot(owner, slot)
@@ -377,6 +381,23 @@ func ensureBotDesktop(botID string) botDesktop {
 		waitSidecar(desk.port)
 	}
 	return desk
+}
+
+// assignedDesktopSlot returns the slot the image starter wrote for this bot,
+// or 0 for the main desktop or when no slot was assigned.
+func assignedDesktopSlot(owner string) int {
+	if owner == "main" {
+		return 0
+	}
+	raw, err := os.ReadFile("/tmp/supercharge-browser/bots/" + owner + "/slot")
+	if err != nil {
+		return 0
+	}
+	n, conv := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if conv != nil || n < 1 || n > 300 {
+		return 0
+	}
+	return n
 }
 
 func sidecarUp(port string) bool {

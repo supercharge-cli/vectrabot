@@ -34,6 +34,13 @@ func TestE2BAgentEnvPointsAtDesktopController(t *testing.T) {
 	if other.display != ":101" || other.port != "13002" || !strings.HasSuffix(other.runtime, "/bots/helper") {
 		t.Fatalf("%+v", other)
 	}
+	// A bot with no slot file stays on the live main desktop. A made-up port
+	// would fail the worker's desktop handshake.
+	t.Setenv("VECTRABOT_DESKTOP_START", filepath.Join(t.TempDir(), "missing-start.sh"))
+	unassigned := ensureBotDesktop("scout")
+	if unassigned.owner != "scout" || unassigned.port != "9224" || unassigned.display != ":99" {
+		t.Fatalf("unassigned desktop %+v", unassigned)
+	}
 }
 
 func TestClipboardReadsTheDesktopSelection(t *testing.T) {

@@ -137,6 +137,8 @@ func fakeAgent() {
 					chunk(sid, "perm: "+string(a))
 				case "pid":
 					chunk(sid, fmt.Sprintf("pid=%d", os.Getpid()))
+				case "which-bot":
+					chunk(sid, "worker="+os.Getenv("VECTRABOT_BOT_ID")+" home="+os.Getenv("SUPERCHARGE_HOME"))
 				case "fail401internal":
 					send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32603, "message": "Internal error", "data": "Unauthorized (401) from http://127.0.0.1:1/v1/chat/completions: invalid_api_key"}})
 					return

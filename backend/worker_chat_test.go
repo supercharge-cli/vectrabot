@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -53,6 +54,65 @@ func messageCount(e *botTestEnv, tid string) int {
 	_, body := e.do("GET", "/api/threads/"+tid+"/messages?limit=200", "")
 	list, _ := body["messages"].([]any)
 	return len(list)
+}
+
+// A bot that is not Chief must dispatch and run a Supercharge worker on its
+// own process. The worker reports the bot id it was started with.
+func TestNonChiefBotRunsSuperchargeWorker(t *testing.T) {
+	e := newBotTestEnv(t)
+	code, created := e.do("POST", "/api/bots", `{"name":"Scout","instructions":"Do the workspace work yourself."}`)
+	if code != 200 {
+		t.Fatalf("create scout: %d %v", code, created)
+	}
+	bot := created["bot"].(map[string]any)
+	if bot["main"] == true {
+		t.Fatal("scout was marked as the main bot")
+	}
+	id := bot["id"].(string)
+	e.do("POST", "/api/bots/"+id+"/messages", `{"text":"/work which-bot"}`)
+	e.waitFor("worker identity", func(f map[string]any) bool {
+		m := messageFrame(f)
+		if m == nil || m["kind"] != "text" {
+			return false
+		}
+		text, _ := m["text"].(string)
+		return strings.Contains(text, "worker="+id)
+	})
+}
+
+// The chat marker, not only /work, must start a Supercharge worker for a bot
+// that is not Chief.
+func TestNonChiefBotDispatchesSuperchargeFromChat(t *testing.T) {
+	dir := t.TempDir()
+	bridge := filepath.Join(dir, "bridge")
+	script := `#!/bin/sh
+read -r frame
+case "$frame" in
+  *profile.set*) printf '%s\n' '{"id":"chat","result":{"saved":true}}' ;;
+  *worker=*) printf '%s\n' '{"id":"chat","result":{"text":"Scout did the work."}}' ;;
+  *"which-bot"*) printf '%s\n' '{"id":"chat","result":{"text":"VECTRA_DISPATCH_SUPERCHARGE_V1"}}' ;;
+  *) printf '%s\n' '{"id":"chat","result":{"text":"Noted."}}' ;;
+esac
+`
+	if err := os.WriteFile(bridge, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VECTRABOT_RUST_NORMAL_CHAT", "1")
+	t.Setenv("VECTRABOT_RUST_CHAT_BIN", bridge)
+	t.Setenv("VECTRABOT_RUST_CHAT_DB", filepath.Join(dir, "chat.db"))
+	e := newBotTestEnv(t)
+	t.Setenv("VECTRABOT_ALLOW_SUPERCHARGE_CHAT", "0")
+	code, created := e.do("POST", "/api/bots", `{"name":"Scout","instructions":"Do the workspace work yourself."}`)
+	if code != 200 {
+		t.Fatalf("create scout: %d %v", code, created)
+	}
+	bot := created["bot"].(map[string]any)
+	if bot["main"] == true {
+		t.Fatal("scout was marked as the main bot")
+	}
+	e.do("POST", "/api/bots/"+bot["id"].(string)+"/messages", `{"text":"which-bot"}`)
+	e.waitFor("acknowledged", textContains("report back here when the workspace job finishes"))
+	e.waitFor("worker ran", textContains("Scout did the work."))
 }
 
 // A second job must not start on top of a running one.
