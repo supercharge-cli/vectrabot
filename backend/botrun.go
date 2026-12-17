@@ -234,7 +234,9 @@ func (h *botHub) agentCommand(botID string) (*exec.Cmd, error) {
 	}
 	cmd := exec.Command(superchargeBinary(), "--no-auto-update", "agent", "--no-leader", "stdio")
 	cmd.Dir = h.root
-	cmd.Env = append(append(childEnv(overlay), "VECTRABOT_ENGINE=supercharge"), e2bAgentEnv(botID)...)
+	// Each bot runs its own agent process, so its shell commands (vectra-bot) can
+	// tell which agent is calling.
+	cmd.Env = append(append(childEnv(overlay), "VECTRABOT_ENGINE=supercharge", "VECTRABOT_BOT_ID="+botID), e2bAgentEnv(botID)...)
 	cmd.Stderr = nil
 	return cmd, nil
 }

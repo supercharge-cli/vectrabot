@@ -367,7 +367,7 @@ func installVectraBot() (string, error) {
 		"  curl -sS -G -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"job=${2:-all}\" \"$URL\"\n  exit 0\nfi\n" +
 		"if [ \"${1:-}\" = remember ] || [ \"${1:-}\" = learn ]; then\n" +
 		"  if [ -z \"${2:-}\" ]; then echo 'use: vectra-bot remember \"the correction\"' >&2; exit 2; fi\n" +
-		"  curl -sS -X POST -G -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"remember=$2\" \"$URL\"\n  exit 0\nfi\n" +
+		"  curl -sS -X POST -G -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"remember=$2\" --data-urlencode \"bot=${VECTRABOT_BOT_ID:-}\" \"$URL\"\n  exit 0\nfi\n" +
 		"if [ \"${1:-}\" != create ] || [ -z \"${2:-}\" ]; then\n  echo 'use: vectra-bot list | create \"Name\" \"What it does\" | delete \"Name\" | ask \"Name\" \"question\" | remember \"correction\" | job [name|all]' >&2\n  exit 2\nfi\n" +
 		"curl -sS -X POST -G -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"name=$2\" --data-urlencode \"instructions=${3:-}\" \"$URL\"\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
