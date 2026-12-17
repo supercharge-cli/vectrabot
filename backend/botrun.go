@@ -153,7 +153,7 @@ func newBotHub(root string, store *botStore, events *eventHub) *botHub {
 		h.rustChat = newRustChatBridge(root)
 		h.rustCancels = make(map[string]context.CancelFunc)
 		if h.rustChat == nil {
-			log.Print("Vectra chat engine unavailable; normal chat will fail closed until configured")
+			log.Printf("Vectra chat engine unavailable at VECTRABOT_RUST_CHAT_BIN=%q; normal chat will fail closed until the vectra-chat binary is installed there", os.Getenv("VECTRABOT_RUST_CHAT_BIN"))
 		} else {
 			h.rustChat.db += ".threads"
 		}
@@ -814,6 +814,7 @@ func (h *botHub) runTurn(threadID, text string) {
 		}
 		worker = dispatch
 		if !worker && os.Getenv("VECTRABOT_ALLOW_SUPERCHARGE_CHAT") != "1" {
+			log.Printf("vectra: chat refused for thread %s because the chat engine is not loaded (VECTRABOT_RUST_CHAT_BIN=%q)", threadID, os.Getenv("VECTRABOT_RUST_CHAT_BIN"))
 			h.finishTurn(threadID, nil, "", errors.New("Vectra chat engine is unavailable; this workspace is not configured for normal chat"))
 			return
 		}

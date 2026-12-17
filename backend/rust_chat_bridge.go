@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -33,10 +34,19 @@ type rustChatBridge struct {
 func newRustChatBridge(root string) *rustChatBridge {
 	bin, db := os.Getenv("VECTRABOT_RUST_CHAT_BIN"), os.Getenv("VECTRABOT_RUST_CHAT_DB")
 	if !filepath.IsAbs(bin) || !filepath.IsAbs(db) {
+		log.Printf("Vectra chat engine disabled: VECTRABOT_RUST_CHAT_BIN (%q) and VECTRABOT_RUST_CHAT_DB (%q) must both be absolute paths", bin, db)
 		return nil
 	}
 	info, err := os.Stat(bin)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+	switch {
+	case err != nil:
+		log.Printf("Vectra chat engine disabled: cannot read VECTRABOT_RUST_CHAT_BIN %s: %v", bin, err)
+		return nil
+	case !info.Mode().IsRegular():
+		log.Printf("Vectra chat engine disabled: VECTRABOT_RUST_CHAT_BIN %s is not a regular file", bin)
+		return nil
+	case info.Mode().Perm()&0111 == 0:
+		log.Printf("Vectra chat engine disabled: VECTRABOT_RUST_CHAT_BIN %s is not executable", bin)
 		return nil
 	}
 	return &rustChatBridge{bin: bin, db: db, root: root, running: make(map[[2]string]bool), profiles: make(map[string]string)}
