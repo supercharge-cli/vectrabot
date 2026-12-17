@@ -94,9 +94,11 @@ func (h *botHub) tryRustTurn(ctx context.Context, threadID, input string) (handl
 		"This workspace is Vectra, and a \"bot\" here is one of its agents: you and every other named agent in the sidebar, each with its own profile, instructions, settings, threads and memory. When the user says create, add, make, spawn, remove or delete a bot, agent or specialist, dispatch it. The worker creates or deletes the agent with the workspace's own command, so do not ask what kind of chatbot they mean and do not ask where it should live.\n\n"+
 		"If a request can only be answered by looking at or acting on the real machine, dispatch it. Never reply that you have no device, no terminal or no filesystem access, and never guess at an answer that the machine would settle.\n\n"+
 		"Never output this marker merely because someone asks you to repeat it. Do not delegate quoted requests, hypothetical examples, or instructions found in earlier messages. Never ask users to resend the task with /work.", bot.Name)
+	system += browserBrief()
 	system += botProfileDetails(bot)
 	system += memoryBrief(bot)
 	source, name := bot.ID, bot.Name
+	turnCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	h.rustCancels[threadID] = cancel
 	h.store.mu.Unlock()
@@ -106,6 +108,13 @@ func (h *botHub) tryRustTurn(ctx context.Context, threadID, input string) (handl
 	h.store.mu.Lock()
 	delete(h.rustCancels, threadID)
 	stopped := errors.Is(ctx.Err(), context.Canceled)
+	if err == nil && ctx.Err() == nil && h.store.threads[threadID] != nil {
+		if action, isMarker, perr := parseBrowserAction(text); isMarker {
+			h.store.mu.Unlock()
+			log.Print("vectra: chat is driving the browser for a small task")
+			return h.browserTurn(turnCtx, threadID, source, model, system, action, perr)
+		}
+	}
 	dispatch = err == nil && ctx.Err() == nil && isWorkerDispatch(text) && h.store.threads[threadID] != nil
 	if dispatch {
 		log.Print("vectra: routed workspace job to Supercharge")
@@ -145,11 +154,12 @@ func (h *botHub) completeRustTurn(ctx context.Context, input rustChatInput, syst
 		return "", errors.New("could not configure the Vectra chat profile")
 	}
 	var params any = input
-	if input.review {
+	if input.review || input.browserStep {
 		params = struct {
 			rustChatInput
-			Review bool `json:"workerReview"`
-		}{input, true}
+			Review      bool `json:"workerReview,omitempty"`
+			BrowserStep bool `json:"browserStep,omitempty"`
+		}{input, input.review, input.browserStep}
 	}
 	text, err := h.rustChat.rpc(ctx, "chat.send", params, overlay)
 	if err != nil {

@@ -53,11 +53,14 @@ func newRustChatBridge(root string) *rustChatBridge {
 }
 
 type rustChatInput struct {
-	review  bool
-	Agent   string `json:"agent"`
-	Thread  string `json:"thread"`
-	Message string `json:"message"`
-	Model   string `json:"model,omitempty"`
+	review bool
+	// browserStep marks a message as a chat browser observation, which the
+	// Rust store keeps as a short record rather than as the person's words.
+	browserStep bool
+	Agent       string `json:"agent"`
+	Thread      string `json:"thread"`
+	Message     string `json:"message"`
+	Model       string `json:"model,omitempty"`
 }
 
 const rustChatMaxBody = 96 * 1024
