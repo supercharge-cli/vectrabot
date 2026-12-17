@@ -287,12 +287,10 @@ func browserObservationMessage(step int, a browserAction, res browserResult, err
 // browserTurn runs the bounded loop after the first reply asked for a browser
 // action. It returns like tryRustTurn: handled when chat answered, dispatch
 // when the task belongs to a workspace job.
-func (h *botHub) browserTurn(parent context.Context, threadID, botID, model, system string, first browserAction, firstErr error) (handled, dispatch bool) {
-	ctx, cancel := context.WithTimeout(parent, browserTurnBudget)
+// browserTurn runs on a context tryRustTurn already registered in rustCancels,
+// so Stop reaches the loop from its first moment.
+func (h *botHub) browserTurn(ctx context.Context, cancel context.CancelFunc, threadID, botID, model, system string, first browserAction, firstErr error) (handled, dispatch bool) {
 	defer cancel()
-	h.store.mu.Lock()
-	h.rustCancels[threadID] = cancel
-	h.store.mu.Unlock()
 	defer func() {
 		h.store.mu.Lock()
 		delete(h.rustCancels, threadID)

@@ -106,15 +106,19 @@ func (h *botHub) tryRustTurn(ctx context.Context, threadID, input string) (handl
 
 	text, err := h.collaborativeTurn(ctx, rustChatInput{Agent: threadID, Thread: threadID, Message: input, Model: model}, system, source, name)
 	h.store.mu.Lock()
-	delete(h.rustCancels, threadID)
 	stopped := errors.Is(ctx.Err(), context.Canceled)
 	if err == nil && ctx.Err() == nil && h.store.threads[threadID] != nil {
 		if action, isMarker, perr := parseBrowserAction(text); isMarker {
+			// Hand the Stop cancel over to the browser loop without a gap, so
+			// Stop keeps ending this chat reply (and not a background job).
+			browserCtx, browserCancel := context.WithTimeout(turnCtx, browserTurnBudget)
+			h.rustCancels[threadID] = browserCancel
 			h.store.mu.Unlock()
 			log.Print("vectra: chat is driving the browser for a small task")
-			return h.browserTurn(turnCtx, threadID, source, model, system, action, perr)
+			return h.browserTurn(browserCtx, browserCancel, threadID, source, model, system, action, perr)
 		}
 	}
+	delete(h.rustCancels, threadID)
 	dispatch = err == nil && ctx.Err() == nil && isWorkerDispatch(text) && h.store.threads[threadID] != nil
 	if dispatch {
 		log.Print("vectra: routed workspace job to Supercharge")
