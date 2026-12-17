@@ -997,7 +997,6 @@ func workerState(err error, stopReason string) (string, string) {
 // for the next chat turn or job.
 func (h *botHub) finishWorker(threadID string, err error, stopReason string) {
 	h.store.mu.Lock()
-	defer h.store.mu.Unlock()
 	run := h.workers[threadID]
 	if run != nil {
 		run.state, run.reason = workerState(err, stopReason)
@@ -1025,6 +1024,9 @@ func (h *botHub) finishWorker(threadID string, err error, stopReason string) {
 		h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "The workspace job was cancelled."})
 	}
 	_ = h.store.saveThreadLocked(threadID)
+	// publishSession takes store.mu itself; calling it while holding the lock
+	// deadlocked the host once a job ended, and every later request hung.
+	h.store.mu.Unlock()
 	h.publishSession(threadID)
 }
 
@@ -1179,18 +1181,32 @@ func (h *botHub) publishTurn(threadID string, busy bool, stopReason, errText str
 }
 
 // interrupt cancels the running turn and anything the agent was waiting on.
+//
+// A background workspace job runs beside chat, and the composer's Stop button
+// is only shown while a chat turn is busy. So while a chat reply is being
+// written, Stop ends that reply and leaves the job running. With no chat turn
+// in flight, interrupt stops the job: that is the explicit stop for a job.
 func (h *botHub) interrupt(threadID string) error {
 	h.store.mu.Lock()
-	if cancel := h.workerCancels[threadID]; cancel != nil {
+	chatCancel := h.rustCancels[threadID]
+	if chatCancel != nil && h.turning[threadID] {
 		delete(h.queues, threadID)
-		cancel()
 		h.store.mu.Unlock()
+		chatCancel()
 		return nil
 	}
-	if cancel := h.rustCancels[threadID]; cancel != nil {
+	if cancel := h.workerCancels[threadID]; cancel != nil {
 		delete(h.queues, threadID)
-		cancel()
 		h.store.mu.Unlock()
+		cancel()
+		// A job's final review also registers a chat cancel; the job context
+		// ending stops it too.
+		return nil
+	}
+	if chatCancel != nil {
+		delete(h.queues, threadID)
+		h.store.mu.Unlock()
+		chatCancel()
 		return nil
 	}
 	l := h.live[threadID]

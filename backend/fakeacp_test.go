@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestMain doubles as a scripted ACP agent when the host under test starts
@@ -108,6 +109,17 @@ func fakeAgent() {
 					send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]string{"stopReason": reason}})
 				}
 				switch last {
+				case "Hold the job.":
+					// Stays running until the test creates the release file, so
+					// a chat sent meanwhile really overlaps a running job.
+					chunk(sid, "working")
+					for {
+						if _, err := os.Stat(".vectra-release-job"); err == nil {
+							break
+						}
+						time.Sleep(20 * time.Millisecond)
+					}
+					chunk(sid, "job released")
 				case "Build it.":
 					prompt, _ := json.Marshal(blocks)
 					if strings.Contains(string(prompt), "Use Next.js and port 3000.") &&

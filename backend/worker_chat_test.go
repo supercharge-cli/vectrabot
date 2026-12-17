@@ -17,6 +17,7 @@ read -r frame
 case "$frame" in
   *profile.set*) printf '%s\n' '{"id":"chat","result":{"saved":true}}' ;;
   *"Tool updates"*) printf '%s\n' '{"id":"chat","result":{"text":"Job finished."}}' ;;
+  *"Hold the job."*) printf '%s\n' '{"id":"chat","result":{"text":"VECTRA_DISPATCH_SUPERCHARGE_V1"}}' ;;
   *"Build it."*) printf '%s\n' '{"id":"chat","result":{"text":"VECTRA_DISPATCH_SUPERCHARGE_V1"}}' ;;
   *) printf '%s\n' '{"id":"chat","result":{"text":"Four."}}' ;;
 esac
@@ -33,14 +34,17 @@ esac
 	bot := body["bots"].([]any)[0].(map[string]any)
 	path := "/api/bots/" + bot["id"].(string) + "/messages"
 
-	e.do("POST", path, `{"text":"Build it."}`)
+	e.do("POST", path, `{"text":"Hold the job."}`)
 	e.waitFor("acknowledged", textContains("report back here when the workspace job finishes"))
 
 	// The job is still running. A plain question must be answered anyway.
 	e.do("POST", path, `{"text":"what is 2+2"}`)
 	e.waitFor("answered during the job", textContains("Four."))
 
-	// And the job still reports on its own lane.
+	// Only now let the job finish, and check it reports on its own lane.
+	if err := os.WriteFile(filepath.Join(e.root, ".vectra-release-job"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	e.waitFor("job result", textContains("Job finished."))
 }
 
