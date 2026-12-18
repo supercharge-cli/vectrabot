@@ -125,13 +125,22 @@ func TestWorkerEnvIncludesDisplayForChiefAndOtherBots(t *testing.T) {
 	}
 }
 
-func TestSessionOpenParamsLeaveMCPServersInConfig(t *testing.T) {
+func TestSessionOpenParamsAlwaysSendEmptyMCPServers(t *testing.T) {
+	assertEmptyMCPServers := func(params map[string]any) {
+		t.Helper()
+		servers, ok := params["mcpServers"].([]any)
+		if !ok || servers == nil || len(servers) != 0 {
+			t.Fatalf("mcpServers = %#v", params["mcpServers"])
+		}
+	}
 	fresh := sessionOpenParams("/home/user/workspace", "")
-	if _, ok := fresh["mcpServers"]; ok || fresh["cwd"] != "/home/user/workspace" {
+	assertEmptyMCPServers(fresh)
+	if fresh["cwd"] != "/home/user/workspace" || fresh["sessionId"] != nil {
 		t.Fatalf("new session params: %#v", fresh)
 	}
 	loaded := sessionOpenParams("/home/user/workspace", "sess-1")
-	if _, ok := loaded["mcpServers"]; ok || loaded["sessionId"] != "sess-1" {
+	assertEmptyMCPServers(loaded)
+	if loaded["cwd"] != "/home/user/workspace" || loaded["sessionId"] != "sess-1" {
 		t.Fatalf("load session params: %#v", loaded)
 	}
 }

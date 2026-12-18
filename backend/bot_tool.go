@@ -420,7 +420,39 @@ func shellQuote(s string) string {
 func vectraDesktopShell() string {
 	return `if [ "${1:-}" = desktop ]; then
   shift
-  display="${DISPLAY:-:99}"
+  # X clients fail unless XAUTHORITY names the desktop's cookie. Prefer this
+  # bot's runtime file, then the shared runtime, then the home cookie.
+  if [ -z "${XAUTHORITY:-}" ]; then
+    bot_id="${VECTRABOT_BOT_ID:-${SUPERAGENT_DESKTOP_BOT_ID:-}}"
+    if [ -n "$bot_id" ] && [ -f "/tmp/supercharge-browser/bots/${bot_id}/Xauthority" ]; then
+      XAUTHORITY="/tmp/supercharge-browser/bots/${bot_id}/Xauthority"
+    elif [ -f /tmp/supercharge-browser/Xauthority ]; then
+      XAUTHORITY=/tmp/supercharge-browser/Xauthority
+    elif [ -n "${HOME:-}" ] && [ -f "${HOME}/.Xauthority" ]; then
+      XAUTHORITY="${HOME}/.Xauthority"
+    fi
+    if [ -n "${XAUTHORITY:-}" ]; then
+      export XAUTHORITY
+    fi
+  fi
+  if [ -n "${DISPLAY:-}" ]; then
+    display="$DISPLAY"
+  else
+    display=":99"
+    bot_id="${VECTRABOT_BOT_ID:-${SUPERAGENT_DESKTOP_BOT_ID:-}}"
+    slotfile="/tmp/supercharge-browser/bots/${bot_id}/slot"
+    if [ -n "$bot_id" ] && [ -f "$slotfile" ]; then
+      slot=$(tr -cd '0-9' < "$slotfile")
+      case "$slot" in
+        ''|0*) ;;
+        *)
+          if [ "$slot" -ge 1 ] && [ "$slot" -le 300 ]; then
+            display=":$((99 + slot))"
+          fi
+          ;;
+      esac
+    fi
+  fi
   action="${1:-}"
   is_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; }
   case "$action" in
@@ -493,15 +525,72 @@ fi
 // formatDesktopAction is the command vectra-bot desktop runs for one action
 // on the bot's DISPLAY. Tests check this formatting; the shell helper above
 // runs the same actions.
+// desktopBotIDFromEnv is the bot whose desktop this process should drive.
+func desktopBotIDFromEnv() string {
+	if id := strings.TrimSpace(os.Getenv("VECTRABOT_BOT_ID")); id != "" {
+		return id
+	}
+	return strings.TrimSpace(os.Getenv("SUPERAGENT_DESKTOP_BOT_ID"))
+}
+
+// resolveXAuthority picks a cookie file when XAUTHORITY is unset. The first
+// existing path wins: this bot's desktop runtime, the shared runtime, then
+// $HOME/.Xauthority.
+func resolveXAuthority() string {
+	if xa := strings.TrimSpace(os.Getenv("XAUTHORITY")); xa != "" {
+		return xa
+	}
+	var candidates []string
+	if id := desktopBotIDFromEnv(); id != "" {
+		candidates = append(candidates, "/tmp/supercharge-browser/bots/"+desktopOwner(id)+"/Xauthority")
+	}
+	candidates = append(candidates, "/tmp/supercharge-browser/Xauthority")
+	if home := strings.TrimSpace(os.Getenv("HOME")); home != "" {
+		candidates = append(candidates, filepath.Join(home, ".Xauthority"))
+	}
+	for _, path := range candidates {
+		info, err := os.Stat(path)
+		if err == nil && !info.IsDir() {
+			return path
+		}
+	}
+	return ""
+}
+
+// defaultDesktopDisplay is DISPLAY, or the bot's slot display, or :99.
+func defaultDesktopDisplay() string {
+	if display := strings.TrimSpace(os.Getenv("DISPLAY")); display != "" {
+		return display
+	}
+	if id := desktopBotIDFromEnv(); id != "" {
+		owner := desktopOwner(id)
+		if slot := assignedDesktopSlot(owner); slot > 0 {
+			return desktopForSlot(owner, slot).display
+		}
+	}
+	return ":99"
+}
+
+func desktopCommandPrefix(display string) string {
+	if strings.TrimSpace(display) == "" {
+		display = defaultDesktopDisplay()
+	}
+	prefix := "DISPLAY=" + shellQuote(display)
+	if xa := resolveXAuthority(); xa != "" {
+		prefix += " XAUTHORITY=" + shellQuote(xa)
+	}
+	return prefix
+}
+
 func formatDesktopAction(display string, args []string) (string, error) {
 	if strings.TrimSpace(display) == "" {
-		display = ":99"
+		display = defaultDesktopDisplay()
 	}
 	if len(args) == 0 {
 		return "", errors.New("desktop action required")
 	}
 	xd := func(rest string) string {
-		return "DISPLAY=" + shellQuote(display) + " xdotool " + rest
+		return desktopCommandPrefix(display) + " xdotool " + rest
 	}
 	uintArg := func(raw, name string) (string, error) {
 		if raw == "" || strings.IndexFunc(raw, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
@@ -624,9 +713,9 @@ func formatDesktopAction(display string, args []string) (string, error) {
 		if out == "" || strings.ContainsAny(out, " \t\n'\"$;|&<>`") {
 			return "", errors.New("screenshot path has unsupported characters")
 		}
-		quotedDisplay := shellQuote(display)
+		prefix := desktopCommandPrefix(display)
 		quotedOut := shellQuote(out)
-		cmd := "DISPLAY=" + quotedDisplay + " scrot -o " + quotedOut + " || DISPLAY=" + quotedDisplay + " import -window root " + quotedOut
+		cmd := prefix + " scrot -o " + quotedOut + " || " + prefix + " import -window root " + quotedOut
 		port := strings.TrimSpace(os.Getenv("SUPERAGENT_BROWSER_SIDECAR_PORT"))
 		if port != "" && strings.IndexFunc(port, func(r rune) bool { return r < '0' || r > '9' }) < 0 {
 			cmd += " || curl -fsS -o " + quotedOut + " http://127.0.0.1:" + port + "/screenshot"

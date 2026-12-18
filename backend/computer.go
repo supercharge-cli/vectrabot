@@ -128,11 +128,13 @@ func (d *desktopBridge) serveStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid botId"})
 		return
 	}
+	desk := botDesktopForStatus(botID)
 	_, loose, err := d.status(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"enabled": false, "connected": false, "desktop": false, "handoff": false,
-			"botId": botID, "sharedDesktop": sharedDesktop(botID), "error": errDesktopUnavailable.Error(),
+			"botId": botID, "sharedDesktop": sharedDesktop(botID), "display": desk.display,
+			"error": errDesktopUnavailable.Error(),
 		})
 		return
 	}
@@ -140,6 +142,8 @@ func (d *desktopBridge) serveStatus(w http.ResponseWriter, r *http.Request) {
 	loose["connected"] = true
 	loose["botId"] = botID
 	loose["sharedDesktop"] = sharedDesktop(botID)
+	// The runtime reports the main desktop. Replace that with this bot's display.
+	loose["display"] = desk.display
 	writeJSON(w, http.StatusOK, loose)
 }
 

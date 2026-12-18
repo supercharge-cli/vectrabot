@@ -452,6 +452,22 @@ func playwrightBrowsersEnv() []string {
 	return []string{"PLAYWRIGHT_BROWSERS_PATH=" + dir}
 }
 
+// botDesktopForStatus is the desktop ensureBotDesktop would select, without
+// starting one. A private slot counts only while its sidecar answers;
+// otherwise the bot stays on the main desktop.
+func botDesktopForStatus(botID string) botDesktop {
+	owner := desktopOwner(botID)
+	slot := assignedDesktopSlot(owner)
+	if slot > 0 && sidecarReachable(desktopForSlot(owner, slot).port) {
+		desk := desktopForSlot(owner, slot)
+		desk.owner = owner
+		return desk
+	}
+	desk := desktopForSlot(owner, 0)
+	desk.owner = owner
+	return desk
+}
+
 // assignedDesktopSlot returns the slot the image starter wrote for this bot,
 // or 0 for the main desktop or when no slot was assigned.
 func assignedDesktopSlot(owner string) int {
@@ -558,12 +574,13 @@ func (h *botHub) runtimeFor(ctx context.Context, botID string) (*botRuntime, err
 	return rt, nil
 }
 
-// sessionOpenParams opens or reloads a session without replacing MCP servers.
-// An empty mcpServers list would drop servers from the shared Supercharge
-// config, including a user-registered browseros-neo server. Every bot uses
-// that one config, so the field is left unset.
+// sessionOpenParams opens or reloads a session. Supercharge 1.4.83 ACP
+// requires mcpServers on session/new and session/load; omitting it fails with
+// "Invalid params: missing field mcpServers". An empty array satisfies that
+// schema without supplying per-session servers, so servers from the shared
+// Supercharge config stay in place.
 func sessionOpenParams(cwd, sessionID string) map[string]any {
-	params := map[string]any{"cwd": cwd}
+	params := map[string]any{"cwd": cwd, "mcpServers": []any{}}
 	if sessionID != "" {
 		params["sessionId"] = sessionID
 	}

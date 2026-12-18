@@ -33,7 +33,7 @@ func (f *fakeDesktop) handler() http.Handler {
 		defer f.mu.Unlock()
 		f.observer = append(f.observer, r.Header.Get("x-vectra-browser-observer"))
 		state := func() map[string]any {
-			return map[string]any{"ok": true, "desktop": true, "handoff": f.active, "handoffId": f.handoffID, "expiresAt": time.Now().Add(time.Minute).UnixMilli(), "handoffProtocol": 2, "botId": "main"}
+			return map[string]any{"ok": true, "desktop": true, "display": ":99", "handoff": f.active, "handoffId": f.handoffID, "expiresAt": time.Now().Add(time.Minute).UnixMilli(), "handoffProtocol": 2, "botId": "main"}
 		}
 		switch r.URL.Path {
 		case "/status":
@@ -174,11 +174,11 @@ func TestComputerStatusNamesBotAndSharedDesktop(t *testing.T) {
 	defer srv.Close()
 
 	code, status := authed(t, "GET", srv.URL+"/v1/computer/status", "")
-	if code != 200 || status["botId"] != "main" || status["sharedDesktop"] != false {
+	if code != 200 || status["botId"] != "main" || status["sharedDesktop"] != false || status["display"] != ":99" {
 		t.Fatalf("main status %d %v", code, status)
 	}
 	code, status = authed(t, "GET", srv.URL+"/v1/computer/status?botId=github", "")
-	if code != 200 || status["botId"] != "github" || status["sharedDesktop"] != true {
+	if code != 200 || status["botId"] != "github" || status["sharedDesktop"] != true || status["display"] != ":99" {
 		t.Fatalf("shared status %d %v", code, status)
 	}
 
@@ -194,8 +194,28 @@ func TestComputerStatusNamesBotAndSharedDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, status = authed(t, "GET", srv.URL+"/v1/computer/status?botId=github", "")
-	if code != 200 || status["botId"] != "github" || status["sharedDesktop"] != false {
+	if code != 200 || status["botId"] != "github" || status["sharedDesktop"] != false || status["display"] != ":104" {
 		t.Fatalf("private status %d %v", code, status)
+	}
+
+	slotBot := "slot2bot"
+	slotDir = filepath.Join("/tmp/supercharge-browser/bots", slotBot)
+	if err := os.MkdirAll(slotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(slotDir) })
+	if err := os.WriteFile(filepath.Join(slotDir, "slot"), []byte("2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sidecarReachable = func(port string) bool { return port == "13002" || port == "13005" }
+	code, status = authed(t, "GET", srv.URL+"/v1/computer/status?botId="+slotBot, "")
+	if code != 200 || status["display"] != ":101" || status["sharedDesktop"] != false || status["botId"] != slotBot {
+		t.Fatalf("slot 2 status %d %v", code, status)
+	}
+	sidecarReachable = func(string) bool { return false }
+	code, status = authed(t, "GET", srv.URL+"/v1/computer/status?botId="+slotBot, "")
+	if code != 200 || status["display"] != ":99" || status["sharedDesktop"] != true {
+		t.Fatalf("unreachable slot fell back to main display: %d %v", code, status)
 	}
 }
 

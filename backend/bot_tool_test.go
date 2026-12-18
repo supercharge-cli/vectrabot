@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -127,6 +128,10 @@ func TestCreatedBotUsesTheConfiguredModel(t *testing.T) {
 
 func TestVectraBotDesktopActionFormatting(t *testing.T) {
 	t.Setenv("SUPERAGENT_BROWSER_SIDECAR_PORT", "13002")
+	t.Setenv("XAUTHORITY", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("VECTRABOT_BOT_ID", "")
+	t.Setenv("SUPERAGENT_DESKTOP_BOT_ID", "")
 	cases := []struct {
 		args []string
 		want string
@@ -153,9 +158,71 @@ func TestVectraBotDesktopActionFormatting(t *testing.T) {
 		t.Fatal("non-numeric click was accepted")
 	}
 	script := vectraDesktopShell()
-	for _, want := range []string{"xdotool", "scrot", "import", "SUPERAGENT_BROWSER_SIDECAR_PORT", "click", "move", "drag", "scroll", "type", "key", "screenshot"} {
+	for _, want := range []string{"xdotool", "scrot", "import", "SUPERAGENT_BROWSER_SIDECAR_PORT", "click", "move", "drag", "scroll", "type", "key", "screenshot", "XAUTHORITY", "/tmp/supercharge-browser/Xauthority", "${HOME}/.Xauthority"} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("desktop helper missing %q", want)
 		}
+	}
+}
+
+func TestDesktopXAuthorityDefaultsToExistingCookie(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XAUTHORITY", "")
+	t.Setenv("DISPLAY", "")
+	t.Setenv("VECTRABOT_BOT_ID", "")
+	t.Setenv("SUPERAGENT_DESKTOP_BOT_ID", "github")
+	if got := resolveXAuthority(); got != "" {
+		t.Fatalf("missing cookies resolved to %q", got)
+	}
+	homeCookie := filepath.Join(home, ".Xauthority")
+	if err := os.WriteFile(homeCookie, []byte("home"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveXAuthority(); got != homeCookie {
+		t.Fatalf("home cookie: %q", got)
+	}
+	shared := "/tmp/supercharge-browser/Xauthority"
+	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared, []byte("shared"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(shared) })
+	if got := resolveXAuthority(); got != shared {
+		t.Fatalf("shared cookie: %q", got)
+	}
+	botDir := "/tmp/supercharge-browser/bots/github"
+	if err := os.MkdirAll(botDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(botDir) })
+	botCookie := filepath.Join(botDir, "Xauthority")
+	if err := os.WriteFile(botCookie, []byte("bot"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(botDir, "slot"), []byte("2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveXAuthority(); got != botCookie {
+		t.Fatalf("bot cookie: %q", got)
+	}
+	got, err := formatDesktopAction("", []string{"move", "1", "2"})
+	want := "DISPLAY=':101' XAUTHORITY=" + shellQuote(botCookie) + " xdotool mousemove --sync 1 2"
+	if err != nil || got != want {
+		t.Fatalf("got %q err=%v want %q", got, err, want)
+	}
+	t.Setenv("XAUTHORITY", "/already/set")
+	if got := resolveXAuthority(); got != "/already/set" {
+		t.Fatalf("kept explicit XAUTHORITY: %q", got)
+	}
+	if got := defaultDesktopDisplay(); got != ":101" {
+		t.Fatalf("slot display: %q", got)
+	}
+	t.Setenv("SUPERAGENT_DESKTOP_BOT_ID", "")
+	t.Setenv("VECTRABOT_BOT_ID", "")
+	if got := defaultDesktopDisplay(); got != ":99" {
+		t.Fatalf("main display: %q", got)
 	}
 }
