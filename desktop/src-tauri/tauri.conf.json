@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Vectrabot",
+  "productName": "Vektail",
   "version": "1.0.14",
   "identifier": "in.xibeai.vectrabot",
   "build": {
@@ -10,7 +10,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Vectrabot",
+        "title": "Vektail",
         "width": 1440,
         "height": 900,
         "minWidth": 420,

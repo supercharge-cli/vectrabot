@@ -58,9 +58,9 @@ object OnboardingCopy {
 
     const val UNPAIRED_HOME_TITLE = "Connect when you're ready"
     const val UNPAIRED_HOME_BODY =
-        "Pair this phone with Vectrabot to see your chats and respond to your bots."
+        "Pair this phone with Vektail to see your chats and respond to your bots."
     const val UNPAIRED_HOME_HINT =
-        "On your computer, open Vectrabot → Settings → Phone."
+        "On your computer, open Vektail → Settings → Phone."
     const val UNPAIRED_HOME_CONNECT = "Connect computer"
 
     const val NOTIFICATIONS_TITLE = "Stay in the loop"
@@ -92,7 +92,7 @@ fun WelcomeScreen(onConnect: () -> Unit, onCloud: () -> Unit, onSkip: () -> Unit
                 Text(OnboardingCopy.WELCOME_CONNECT)
             }
             Button(onClick = onCloud, modifier = Modifier.fillMaxWidth()) {
-                Text("Sign in to Vectra Cloud")
+                Text("Sign in to Vektail Cloud")
             }
             TextButton(onClick = onSkip, modifier = Modifier.fillMaxWidth()) {
                 Text(OnboardingCopy.NOT_NOW)
@@ -147,7 +147,7 @@ fun UnpairedHomeScreen(onConnect: () -> Unit, onCloud: () -> Unit, onOpenSetting
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Vectrabot",
+                text = "Vektail",
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f).padding(start = 10.dp),
@@ -165,7 +165,7 @@ fun UnpairedHomeScreen(onConnect: () -> Unit, onCloud: () -> Unit, onOpenSetting
                     Text(OnboardingCopy.UNPAIRED_HOME_CONNECT)
                 }
                 Button(onClick = onCloud, modifier = Modifier.fillMaxWidth()) {
-                    Text("Sign in to Vectra Cloud")
+                    Text("Sign in to Vektail Cloud")
                 }
             },
         ) {

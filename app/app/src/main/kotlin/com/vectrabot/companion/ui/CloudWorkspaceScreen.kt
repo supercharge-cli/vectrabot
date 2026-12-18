@@ -255,14 +255,14 @@ fun CloudWorkspaceScreen() {
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Vx.accent), contentAlignment = Alignment.Center) {
-                                Text("V", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFF10110F)), contentAlignment = Alignment.Center) {
+                                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.vectrabot.companion.R.drawable.vektail_mark), null, Modifier.size(36.dp))
                             }
-                            Text("Vectrabot", color = Vx.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text("Vektail", color = Vx.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Sign in", color = Vx.text, fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Open your Vectra Cloud workspace.", color = Vx.text2, fontSize = 14.sp)
+                            Text("Open your Vektail Cloud workspace.", color = Vx.text2, fontSize = 14.sp)
                         }
                         OutlinedTextField(email, { email = it }, label = { Text("Email") }, placeholder = { Text("you@example.com") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(password, { password = it }, label = { Text("Password") }, placeholder = { Text("Password") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())

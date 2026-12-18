@@ -92,7 +92,7 @@ class SettingsReconnectWiringTest {
             troubleshootingText(Session.Status.Live),
         )
         assertEquals(
-            "Vectrabot is trying the saved connection automatically.",
+            "Vektail is trying the saved connection automatically.",
             troubleshootingText(Session.Status.Connecting),
         )
         assertEquals(

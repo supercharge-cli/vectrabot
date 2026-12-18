@@ -1,4 +1,4 @@
-/* Vectrabot PC app. One neutral near-black palette, one green accent. */
+/* Vektail PC app. One neutral near-black palette, one green accent. */
 :root {
   --bg: #0a0a0b;
   --panel: #0f0f11;
@@ -486,3 +486,6 @@ dialog.wide { width: min(820px, calc(100vw - 32px)); }
 .peer-chat { max-width: 100%; color: var(--text); border: 1px solid var(--line); border-radius: 12px; }
 .peer-chat summary { cursor: pointer; color: var(--accent); padding: 10px 14px; font-size: 13px; }
 .peer-chat > div { padding: 4px 14px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.brand .mark, .switcher .mark, .mark:has([href="#i-logo"]) { background:#10110f; }
+.mark:has([href="#i-logo"]) svg.i {width:80%;height:80%}

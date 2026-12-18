@@ -769,7 +769,7 @@ private fun Composer(state: BotsState, session: SessionInfo, onSend: (String) ->
             if (session.busy && !canSend) RoundIcon(Icons.Default.Close, "Stop", Vx.text, Vx.raised2, Modifier.testTag("stop")) { onStop() }
             else RoundIcon(Icons.Default.Send, "Send", Color.White, if (canSend) Vx.accent else Vx.raised2, Modifier.testTag("send"), enabled = canSend) { onSend(draft.trim()); field = TextFieldValue("") }
         }
-        // Vectra sizes its own context and always approves, so neither control
+        // Vektail sizes its own context and always approves, so neither control
         // has anything to choose.
         val opts = session.options.filterNot { it.id == "context_window" || it.id == "permission_mode" }
         if (opts.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 6.dp, start = 6.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {

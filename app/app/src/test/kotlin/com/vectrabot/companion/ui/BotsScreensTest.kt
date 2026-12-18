@@ -113,7 +113,7 @@ class BotsScreensTest {
     @Test fun botListShowsEveryBotWithPreviewAndBusyState() {
         val st = state()
         var opened = ""
-        compose.setContent { VectraTheme { BotHome(st, "Vectrabot demo", "me@example.com", onOpen = { opened = it.id }, onNewBot = {}, onProviders = {}, onRoutines = {}, onWorkspaces = {}, onSignOut = {}) } }
+        compose.setContent { VectraTheme { BotHome(st, "Vektail demo", "me@example.com", onOpen = { opened = it.id }, onNewBot = {}, onProviders = {}, onRoutines = {}, onWorkspaces = {}, onSignOut = {}) } }
         compose.onNodeWithText("Chief").assertIsDisplayed()
         compose.onNodeWithText("Working…").assertIsDisplayed()
         compose.onNodeWithText("All services healthy.").assertIsDisplayed()
@@ -124,7 +124,7 @@ class BotsScreensTest {
 
     @Test fun mainBotFirstAndEveryBotShowsItsOwnFace() {
         val st = state()
-        compose.setContent { VectraTheme { androidx.compose.runtime.CompositionLocalProvider(LocalBotFaces provides BotFaces(st.client)) { BotHome(st, "Vectrabot demo", "me@example.com", onOpen = {}, onNewBot = {}, onProviders = {}, onRoutines = {}, onWorkspaces = {}, onSignOut = {}) } } }
+        compose.setContent { VectraTheme { androidx.compose.runtime.CompositionLocalProvider(LocalBotFaces provides BotFaces(st.client)) { BotHome(st, "Vektail demo", "me@example.com", onOpen = {}, onNewBot = {}, onProviders = {}, onRoutines = {}, onWorkspaces = {}, onSignOut = {}) } } }
         compose.onNodeWithTag("main-Chief", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText("🔍").assertIsDisplayed()
         compose.waitUntil(5_000) { requests.any { it.first.startsWith("/api/bots/b3/avatar") } }

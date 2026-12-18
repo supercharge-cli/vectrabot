@@ -1,8 +1,8 @@
 [package]
 name = "vectrabot"
 version = "1.0.14"
-description = "Vectrabot desktop client"
-authors = ["Vectrabot"]
+description = "Vektail desktop client"
+authors = ["Vektail"]
 edition = "2021"
 publish = false
 

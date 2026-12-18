@@ -1,4 +1,4 @@
-# Vectrabot desktop
+# Vektail desktop
 
 A small Tauri v2 window around the PC client in `frontend/`. It is a cloud
 client only: it signs in to `https://infra.xibeai.in` and talks to the

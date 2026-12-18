@@ -77,7 +77,7 @@ storage. New cloud tokens are not stored in plain preferences or saved UI
 state. The old account preferences are excluded from backups, and authenticated
 cloud requests no longer follow redirects. The Android event stream now sends
 its workspace token in the Authorization header rather than in the URL. This
-is client-side hardening, not a replacement of Vectra Cloud's server-side auth
+is client-side hardening, not a replacement of Vektail Cloud's server-side auth
 design.
 
 The Android preview APK assembled and its debug signature verified. Its

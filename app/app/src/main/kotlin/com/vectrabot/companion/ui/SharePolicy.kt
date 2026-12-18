@@ -240,7 +240,7 @@ object SharePolicy {
             return api.detail
         }
         if (api != null && isAmbiguousTransport(api)) {
-            return computerName?.let(::offline) ?: "Couldn't reach your computer. Keep Vectrabot open and Phone access on, then try again."
+            return computerName?.let(::offline) ?: "Couldn't reach your computer. Keep Vektail open and Phone access on, then try again."
         }
         // Mirror ShareViewModel: raw exception text never reaches the sheet.
         return generic()
@@ -251,7 +251,7 @@ object SharePolicy {
             detail == "This saved connection is no longer available on this phone. Remove it and pair again." ||
             (
                 detail.startsWith("Couldn't reach ") &&
-                    detail.endsWith(". Keep Vectrabot open and Phone access on, then try again.")
+                    detail.endsWith(". Keep Vektail open and Phone access on, then try again.")
                 )
 
     private fun isAmbiguousTransport(error: APIError): Boolean = when (error) {
@@ -261,16 +261,16 @@ object SharePolicy {
     }
 
     fun notPaired(): String =
-        "Open the Vectrabot app once after updating. If this phone still isn't connected, pair it before sharing."
+        "Open the Vektail app once after updating. If this phone still isn't connected, pair it before sharing."
 
     fun noDestinations(): String =
         "There aren't any bots or channels to send this to yet. Create one on your computer first."
 
     fun imageSupportUnavailable(): String =
-        "Update Vectrabot on this computer before sharing images."
+        "Update Vektail on this computer before sharing images."
 
     fun offline(name: String): String =
-        "Couldn't reach $name. Keep Vectrabot open and Phone access on, then try again."
+        "Couldn't reach $name. Keep Vektail open and Phone access on, then try again."
 
     fun nothingSupported(): String =
         "There isn't any text, link, image, or supported document to send."
@@ -285,14 +285,14 @@ object SharePolicy {
         "$name isn't a supported document. Try PDF, text, Word, Excel, or PowerPoint."
 
     fun unreadable(name: String): String =
-        "Vectrabot couldn't read $name. Try exporting it to Files first."
+        "Vektail couldn't read $name. Try exporting it to Files first."
 
     fun sendTimedOut(): String = "Sending took too long. Check your connection and try again."
 
-    fun generic(): String = "Vectrabot couldn't send this. Please try again."
+    fun generic(): String = "Vektail couldn't send this. Please try again."
 
     fun pairingExpired(): String =
-        "This phone's pairing has expired. Open Vectrabot and pair it again."
+        "This phone's pairing has expired. Open Vektail and pair it again."
 
     fun ignoredCaption(count: Int): String = if (count == 1) {
         "1 unsupported item was left out."

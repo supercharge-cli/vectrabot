@@ -1,6 +1,6 @@
 # Vectra chat
 
-Normal chat in Vectrabot goes through Vectra. The Go workspace host (port 8790)
+Normal chat in Vektail goes through Vectra. The Go workspace host (port 8790)
 still serves every route, but each chat message is answered by the Rust
 `vectra-chat` engine from Cloud Infra (`tools/vectra-chat`). It asks
 Supercharge for a model-only reply and never runs tools itself.
@@ -65,7 +65,7 @@ For the local desktop-web UI, serve `frontend/` on loopback and open the
 local-cloud URL with `&rustChat=1` (or `?rustChat=1`). The composer footer
 shows **Rust preview**, a separate text-only conversation.
 
-Checks from the Vectrabot root:
+Checks from the Vektail root:
 
 ```sh
 node --test frontend/rust-chat-preview.test.mjs

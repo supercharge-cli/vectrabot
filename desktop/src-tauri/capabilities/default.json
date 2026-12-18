@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "Default permissions for the Vectrabot desktop client",
+  "description": "Default permissions for the Vektail desktop client",
   "windows": [
     "main"
   ],

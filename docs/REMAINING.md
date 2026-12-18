@@ -1,8 +1,8 @@
-# Vectrabot: what's left
+# Vektail: what's left
 
 ## Current state
 
-- Vectrabot `main` is at `8e6b439` ("Give agents durable memory and a live
+- Vektail `main` is at `8e6b439` ("Give agents durable memory and a live
   view of workspace jobs") and is on GitHub.
 - The gateway image builds the host from `VECTRABOT_SHA=8e6b43914ef641214bec30ef557843d5d0a21d60`
   (`cloud-infra/apps/gateway/Dockerfile`). Whether production runs that build

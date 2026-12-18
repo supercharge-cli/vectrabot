@@ -2,7 +2,7 @@
   "name": "vectrabot-desktop",
   "private": true,
   "version": "1.0.13",
-  "description": "Vectrabot desktop client for Vectra Cloud",
+  "description": "Vektail desktop client for Vektail Cloud",
   "scripts": {
     "tauri": "tauri",
     "build": "tauri build",

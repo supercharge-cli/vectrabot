@@ -2,16 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%224%22 fill=%22%231f9f5c%22/%3E%3C/svg%3E" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="color-scheme" content="dark" />
-<title>Vectrabot</title>
+<link rel="icon" href="vektail.svg">
+<title>Vektail</title>
 <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
-    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M5 5l7 14 7-14"/></symbol>
+    <symbol id="i-logo" viewBox="0 0 100 100" stroke="none"><path fill="#ff8747" d="M3 17H25Q31 17 34 24L46 49L34 74Z M37 81L57 37L70 34L67 41L86 36L78 56Q70 73 54 82L41 89Z"/><path fill="#f6f1e3" d="M57 37Q62 26 74 22L98 12L86 36L67 41L70 34Z"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
@@ -61,10 +61,10 @@
 <!-- sign in -->
 <section id="login" class="page" hidden>
   <form id="login-form" class="auth card" novalidate>
-    <div class="brand"><span class="mark lg"><svg class="i"><use href="#i-logo"/></svg></span>Vectrabot</div>
+    <div class="brand"><span class="mark lg"><svg class="i"><use href="#i-logo"/></svg></span>Vektail</div>
     <div>
       <h1>Sign in</h1>
-      <p>Open your Vectra Cloud workspace.</p>
+      <p>Open your Vektail Cloud workspace.</p>
     </div>
     <label class="field"><span>Email</span><input class="input" id="email" type="email" autocomplete="username" placeholder="you@example.com" required /></label>
     <label class="field"><span>Password</span><input class="input" id="password" type="password" autocomplete="current-password" placeholder="Password" required /></label>
@@ -76,7 +76,7 @@
 <!-- workspace list -->
 <section id="workspaces" class="page" hidden>
   <div class="list-page">
-    <div class="brand"><span class="mark"><svg class="i"><use href="#i-logo"/></svg></span>Vectrabot</div>
+    <div class="brand"><span class="mark"><svg class="i"><use href="#i-logo"/></svg></span>Vektail</div>
     <div class="list-head">
       <div class="grow"><h1>Workspaces</h1><div class="muted" id="list-email"></div></div>
       <button class="btn ghost sm" id="refresh" type="button"><svg class="i sm"><use href="#i-refresh"/></svg>Refresh</button>

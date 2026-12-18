@@ -1,5 +1,5 @@
 import { loadDesktopAssets, loadTerminalAssets } from "./tool-assets.mjs";
-// Vectrabot PC app: a client of Vectra Cloud (sign-in, workspaces, desktop
+// Vektail PC app: a client of Vektail Cloud (sign-in, workspaces, desktop
 // handoff) and of the workspace host inside each sandbox (bots, threads,
 // streaming chat, terminal, preview, desktop frames).
 
@@ -1093,7 +1093,7 @@ function renderComposer() {
   }
   for (const o of opts) {
     if (o.type && o.type !== "select") continue;
-    // Vectra sizes its own context window, so the composer leaves that control
+    // Vektail sizes its own context window, so the composer leaves that control
     // out; it stays available under provider settings. Permissions are always
     // approve, so that chip has nothing to choose.
     if (o.id === "context_window" || o.id === "permission_mode") continue;
