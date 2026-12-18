@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -179,6 +180,10 @@ func managedBlock(p providerSetup, withDefault bool) string {
 		"base_url = "+tomlString(p.BaseURL),
 		"api_key = "+tomlString(p.Key),
 		"api_backend = "+tomlString(p.Format),
+		// Models that always reason reject reasoning_effort "none" with HTTP 400.
+		// The managed entry inherits a real effort so every bot, not only the
+		// one whose session was saved earlier, sends the same value.
+		"reasoning_effort = "+tomlString(configuredReasoningEffort()),
 		providerBlockEnd,
 	)
 	return strings.Join(lines, "\n")
@@ -210,6 +215,98 @@ func configuredDefaultModel() string {
 		}
 	}
 	return ""
+}
+
+// validReasoningEffort accepts the efforts the CLI can send. "none" is not
+// valid: several models reply HTTP 400, "This model always reasons".
+func validReasoningEffort(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "low", "medium", "high", "xhigh", "max":
+		return strings.ToLower(strings.TrimSpace(value))
+	default:
+		return ""
+	}
+}
+
+// configuredReasoningEffort reads a reasoning_effort already chosen in the CLI
+// config. When the file is missing or the saved value is empty or "none", the
+// workspace default is "high" so a new bot does not turn reasoning off.
+func configuredReasoningEffort() string {
+	data, err := os.ReadFile(superchargeConfigPath())
+	if err != nil {
+		return "high"
+	}
+	found := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		rest, ok := strings.CutPrefix(trimmed, "reasoning_effort")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if !strings.HasPrefix(rest, "=") {
+			continue
+		}
+		rest = strings.Trim(strings.TrimSpace(strings.TrimPrefix(rest, "=")), "\"'")
+		if effort := validReasoningEffort(rest); effort != "" {
+			found = effort
+		}
+	}
+	if found == "" {
+		return "high"
+	}
+	return found
+}
+
+// reasoningForBot is the effort a bot's Supercharge session should use.
+// A non-main bot inherits the main bot's saved effort, then the workspace
+// default. "none" is never returned.
+func reasoningForBot(bot *botRecord, bots []*botRecord) string {
+	if bot != nil {
+		if effort := validReasoningEffort(bot.Settings.ReasoningEffort); effort != "" {
+			return effort
+		}
+		if !bot.Main {
+			for _, other := range bots {
+				if other != nil && other.Main {
+					if effort := validReasoningEffort(other.Settings.ReasoningEffort); effort != "" {
+						return effort
+					}
+				}
+			}
+		}
+	}
+	return configuredReasoningEffort()
+}
+
+// reasoningEffortToApply reports the session config value to send when the
+// live option is missing or "none". A session that already has a real effort
+// (the main bot's saved "high") is left alone.
+func reasoningEffortToApply(raw json.RawMessage, effort string) (string, bool) {
+	effort = validReasoningEffort(effort)
+	if effort == "" {
+		effort = "high"
+	}
+	if len(raw) == 0 {
+		return effort, true
+	}
+	var options []struct {
+		ID           string `json:"id"`
+		CurrentValue string `json:"currentValue"`
+	}
+	if json.Unmarshal(raw, &options) != nil {
+		return effort, true
+	}
+	for _, opt := range options {
+		if opt.ID != "reasoning_effort" {
+			continue
+		}
+		if validReasoningEffort(opt.CurrentValue) != "" {
+			return "", false
+		}
+		return effort, true
+	}
+	return effort, true
 }
 
 // cliOwnerPath marks that the provider was last chosen through the CLI's own

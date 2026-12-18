@@ -77,9 +77,9 @@ func TestRustChatBridgeDisabledAndLimits(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("disabled route: got %d", w.Code)
 	}
-	b := rustChatBridge{running: make(map[[2]string]bool)}
-	a := rustChatInput{Agent: "a", Thread: "a"}
-	d := rustChatInput{Agent: "b", Thread: "a"}
+	b := rustChatBridge{running: make(map[[2]string]string)}
+	a := rustChatInput{Agent: "a", Thread: "a", Bot: "bot-a"}
+	d := rustChatInput{Agent: "b", Thread: "a", Bot: "bot-b"}
 	first, ok := b.reserve(a)
 	if !ok {
 		t.Fatal("first chat rejected")
@@ -91,8 +91,33 @@ func TestRustChatBridgeDisabledAndLimits(t *testing.T) {
 	if !ok {
 		t.Fatal("different chat rejected")
 	}
-	if _, ok := b.reserve(rustChatInput{Agent: "c", Thread: "third"}); ok {
-		t.Fatal("unbounded chats")
+	third, ok := b.reserve(rustChatInput{Agent: "c", Thread: "third", Bot: "bot-c"})
+	if !ok {
+		t.Fatal("third bot rejected")
+	}
+	again, ok := b.reserve(rustChatInput{Agent: "a2", Thread: "a2", Bot: "bot-a"})
+	if !ok {
+		t.Fatal("second turn for the same bot rejected")
+	}
+	if _, ok := b.reserve(rustChatInput{Agent: "a3", Thread: "a3", Bot: "bot-a"}); ok {
+		t.Fatal("per-bot cap exceeded")
+	}
+	again()
+	third()
+	var extra []func()
+	for i := 0; i < rustChatMaxGlobal-2; i++ {
+		id := string(rune('a' + i))
+		rel, ok := b.reserve(rustChatInput{Agent: "g" + id, Thread: "g" + id, Bot: "bot-" + id})
+		if !ok {
+			t.Fatalf("global slot %d rejected", i)
+		}
+		extra = append(extra, rel)
+	}
+	if _, ok := b.reserve(rustChatInput{Agent: "overflow", Thread: "overflow", Bot: "overflow"}); ok {
+		t.Fatal("global cap exceeded")
+	}
+	for _, rel := range extra {
+		rel()
 	}
 	first()
 	if release, ok := b.reserve(a); !ok {

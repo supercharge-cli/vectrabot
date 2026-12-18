@@ -164,6 +164,41 @@ func TestComputerHandoffTicketAndVNCRelay(t *testing.T) {
 	}
 }
 
+func TestComputerStatusNamesBotAndSharedDesktop(t *testing.T) {
+	desktop := &fakeDesktop{}
+	runtime := httptest.NewServer(desktop.handler())
+	defer runtime.Close()
+	t.Setenv("VECTRABOT_DESKTOP_RUNTIME", runtime.URL)
+	t.Setenv("VECTRABOT_VNC_ADDR", "127.0.0.1:1")
+	srv := httptest.NewServer(newServer(testTokens(), t.TempDir()))
+	defer srv.Close()
+
+	code, status := authed(t, "GET", srv.URL+"/v1/computer/status", "")
+	if code != 200 || status["botId"] != "main" || status["sharedDesktop"] != false {
+		t.Fatalf("main status %d %v", code, status)
+	}
+	code, status = authed(t, "GET", srv.URL+"/v1/computer/status?botId=github", "")
+	if code != 200 || status["botId"] != "github" || status["sharedDesktop"] != true {
+		t.Fatalf("shared status %d %v", code, status)
+	}
+
+	prev := sidecarReachable
+	sidecarReachable = func(port string) bool { return port == "13005" }
+	t.Cleanup(func() { sidecarReachable = prev })
+	slotDir := filepath.Join("/tmp/supercharge-browser/bots", "github")
+	if err := os.MkdirAll(slotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(slotDir) })
+	if err := os.WriteFile(filepath.Join(slotDir, "slot"), []byte("5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, status = authed(t, "GET", srv.URL+"/v1/computer/status?botId=github", "")
+	if code != 200 || status["botId"] != "github" || status["sharedDesktop"] != false {
+		t.Fatalf("private status %d %v", code, status)
+	}
+}
+
 func TestSessionFileAddsDevicesWithoutRestart(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "sessions")

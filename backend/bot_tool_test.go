@@ -124,3 +124,38 @@ func TestCreatedBotUsesTheConfiguredModel(t *testing.T) {
 		t.Fatalf("created bot model = %q", made.Settings.Model)
 	}
 }
+
+func TestVectraBotDesktopActionFormatting(t *testing.T) {
+	t.Setenv("SUPERAGENT_BROWSER_SIDECAR_PORT", "13002")
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"click", "10", "20"}, "DISPLAY=':101' xdotool mousemove --sync 10 20 click 1"},
+		{[]string{"click", "10", "20", "right"}, "DISPLAY=':101' xdotool mousemove --sync 10 20 click 3"},
+		{[]string{"click", "10", "20", "middle"}, "DISPLAY=':101' xdotool mousemove --sync 10 20 click 2"},
+		{[]string{"click", "10", "20", "double"}, "DISPLAY=':101' xdotool mousemove --sync 10 20 click --repeat 2 --delay 50 1"},
+		{[]string{"move", "4", "5"}, "DISPLAY=':101' xdotool mousemove --sync 4 5"},
+		{[]string{"drag", "1", "2", "8", "9"}, "DISPLAY=':101' xdotool mousemove --sync 1 2 mousedown 1 mousemove --sync 8 9 mouseup 1"},
+		{[]string{"scroll", "up", "3"}, "DISPLAY=':101' xdotool click --repeat 3 4"},
+		{[]string{"scroll", "down", "2", "15", "16"}, "DISPLAY=':101' xdotool mousemove --sync 15 16 click --repeat 2 5"},
+		{[]string{"type", "hello"}, "DISPLAY=':101' xdotool type --delay 12 -- 'hello'"},
+		{[]string{"key", "ctrl+l"}, "DISPLAY=':101' xdotool key -- 'ctrl+l'"},
+		{[]string{"screenshot", "/tmp/shot.png"}, "DISPLAY=':101' scrot -o '/tmp/shot.png' || DISPLAY=':101' import -window root '/tmp/shot.png' || curl -fsS -o '/tmp/shot.png' http://127.0.0.1:13002/screenshot"},
+	}
+	for _, tc := range cases {
+		got, err := formatDesktopAction(":101", tc.args)
+		if err != nil || got != tc.want {
+			t.Fatalf("%v: %q err=%v want %q", tc.args, got, err, tc.want)
+		}
+	}
+	if _, err := formatDesktopAction(":101", []string{"click", "x", "1"}); err == nil {
+		t.Fatal("non-numeric click was accepted")
+	}
+	script := vectraDesktopShell()
+	for _, want := range []string{"xdotool", "scrot", "import", "SUPERAGENT_BROWSER_SIDECAR_PORT", "click", "move", "drag", "scroll", "type", "key", "screenshot"} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("desktop helper missing %q", want)
+		}
+	}
+}

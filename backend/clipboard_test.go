@@ -43,6 +43,99 @@ func TestE2BAgentEnvPointsAtDesktopController(t *testing.T) {
 	}
 }
 
+func TestPlaywrightBrowsersPathAndDeadSidecarFallback(t *testing.T) {
+	browsers := t.TempDir()
+	t.Setenv("VECTRABOT_PLAYWRIGHT_BROWSERS", browsers)
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", "")
+	t.Setenv("VECTRABOT_DISPLAY", ":99")
+	t.Setenv("VECTRABOT_DESKTOP_RUNTIME", "/tmp/supercharge-browser")
+	t.Setenv("SUPERAGENT_BROWSER_SIDECAR_PORT", "9224")
+	t.Setenv("VECTRABOT_DESKTOP_START", filepath.Join(t.TempDir(), "missing-start.sh"))
+	env := strings.Join(e2bAgentEnv("main"), "\n")
+	if !strings.Contains(env, "PLAYWRIGHT_BROWSERS_PATH="+browsers) {
+		t.Fatalf("worker env missing browsers path: %s", env)
+	}
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", "/already/set")
+	env = strings.Join(playwrightBrowsersEnv(), "\n")
+	if env != "" {
+		t.Fatalf("overrode an existing browsers path: %q", env)
+	}
+	t.Setenv("PLAYWRIGHT_BROWSERS_PATH", "")
+
+	owner := "slotbot"
+	slotDir := filepath.Join("/tmp/supercharge-browser/bots", owner)
+	if err := os.MkdirAll(slotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(slotDir) })
+	if err := os.WriteFile(filepath.Join(slotDir, "slot"), []byte("2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lock := "/tmp/.X101-lock"
+	if err := os.WriteFile(lock, []byte("999999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(lock) })
+	prev := sidecarReachable
+	sidecarReachable = func(string) bool { return false }
+	t.Cleanup(func() { sidecarReachable = prev })
+	desk := ensureBotDesktop(owner)
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatal("stale X lock was kept")
+	}
+	if desk.port != "9224" || desk.display != ":99" {
+		t.Fatalf("dead sidecar was not replaced with the main desktop: %+v", desk)
+	}
+}
+
+func TestWorkerEnvIncludesDisplayForChiefAndOtherBots(t *testing.T) {
+	t.Setenv("VECTRABOT_DESKTOP_START", filepath.Join(t.TempDir(), "missing-start.sh"))
+	t.Setenv("VECTRABOT_DISPLAY", ":99")
+	t.Setenv("VECTRABOT_DESKTOP_RUNTIME", "/tmp/supercharge-browser")
+	t.Setenv("SUPERAGENT_BROWSER_SIDECAR_PORT", "9223")
+	for _, id := range []string{"main", "scout"} {
+		desk := ensureBotDesktop(id)
+		env := strings.Join(e2bAgentEnv(id), "\n")
+		for _, want := range []string{
+			"DISPLAY=" + desk.display,
+			"SUPERAGENT_BROWSER_SIDECAR_PORT=" + desk.port,
+			"SUPERAGENT_DESKTOP_BOT_ID=" + desk.owner,
+		} {
+			if !strings.Contains(env, want) {
+				t.Fatalf("%s missing %s in %s", id, want, env)
+			}
+		}
+	}
+	owner := "slotworker"
+	slotDir := filepath.Join("/tmp/supercharge-browser/bots", owner)
+	if err := os.MkdirAll(slotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(slotDir) })
+	if err := os.WriteFile(filepath.Join(slotDir, "slot"), []byte("4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := sidecarReachable
+	sidecarReachable = func(port string) bool { return port == "13004" }
+	t.Cleanup(func() { sidecarReachable = prev })
+	desk := ensureBotDesktop(owner)
+	env := strings.Join(e2bAgentEnv(owner), "\n")
+	if desk.display != ":103" || !strings.Contains(env, "DISPLAY=:103") || !strings.Contains(env, "SUPERAGENT_DESKTOP_BOT_ID="+owner) || !strings.Contains(env, "SUPERAGENT_BROWSER_SIDECAR_PORT=13004") {
+		t.Fatalf("private worker env display=%s env=%s", desk.display, env)
+	}
+}
+
+func TestSessionOpenParamsLeaveMCPServersInConfig(t *testing.T) {
+	fresh := sessionOpenParams("/home/user/workspace", "")
+	if _, ok := fresh["mcpServers"]; ok || fresh["cwd"] != "/home/user/workspace" {
+		t.Fatalf("new session params: %#v", fresh)
+	}
+	loaded := sessionOpenParams("/home/user/workspace", "sess-1")
+	if _, ok := loaded["mcpServers"]; ok || loaded["sessionId"] != "sess-1" {
+		t.Fatalf("load session params: %#v", loaded)
+	}
+}
+
 func TestClipboardReadsTheDesktopSelection(t *testing.T) {
 	bin := t.TempDir()
 	script := "#!/bin/sh\n[ \"$DISPLAY\" = :7 ] || exit 3\n[ \"$*\" = \"-o -selection clipboard\" ] || exit 4\nprintf 'copied on desktop'\n"

@@ -79,7 +79,7 @@ func fakeAgent() {
 			reply(map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}, "modelState": map[string]any{"currentModelId": "m1", "availableModels": []map[string]string{{"modelId": "m1", "name": "Model One"}}}})
 		case "session/new":
 			sessions++
-			reply(map[string]any{"sessionId": fmt.Sprintf("sess-%d-%d", os.Getpid(), sessions), "modes": modes, "configOptions": []map[string]any{{"id": "permission_mode", "currentValue": "ask"}}})
+			reply(map[string]any{"sessionId": fmt.Sprintf("sess-%d-%d", os.Getpid(), sessions), "modes": modes, "configOptions": []map[string]any{{"id": "permission_mode", "currentValue": "ask"}, {"id": "reasoning_effort", "currentValue": "none"}}})
 		case "session/load":
 			update(sid, map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]string{"type": "text", "text": "old"}, "_meta": map[string]any{"isReplay": true}})
 			reply(map[string]any{"modes": modes})
@@ -87,6 +87,13 @@ func fakeAgent() {
 			update(sid, map[string]any{"sessionUpdate": "current_mode_update", "currentModeId": p["modeId"]})
 			reply(map[string]any{})
 		case "session/set_config_option":
+			if path := os.Getenv("VECTRABOT_FAKE_ACP_CONFIG_LOG"); path != "" {
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+				if err == nil {
+					fmt.Fprintf(f, "%v=%v\n", p["configId"], p["value"])
+					f.Close()
+				}
+			}
 			reply(map[string]any{"configOptions": []map[string]any{{"id": p["configId"], "currentValue": p["value"]}}})
 		case "session/cancel":
 			waitMu.Lock()

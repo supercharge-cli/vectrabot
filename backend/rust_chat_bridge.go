@@ -25,7 +25,7 @@ type rustChatBridge struct {
 	db      string
 	root    string
 	mu      sync.Mutex
-	running map[[2]string]bool
+	running map[[2]string]string // key is agent+thread, value is the bot id counted toward the per-bot cap
 	// profiles remembers the system prompt last written for an agent so a turn
 	// does not spawn a second process to re-save an unchanged profile.
 	profiles map[string]string
@@ -49,7 +49,7 @@ func newRustChatBridge(root string) *rustChatBridge {
 		log.Printf("Vectra chat engine disabled: VECTRABOT_RUST_CHAT_BIN %s is not executable", bin)
 		return nil
 	}
-	return &rustChatBridge{bin: bin, db: db, root: root, running: make(map[[2]string]bool), profiles: make(map[string]string)}
+	return &rustChatBridge{bin: bin, db: db, root: root, running: make(map[[2]string]string), profiles: make(map[string]string)}
 }
 
 type rustChatInput struct {
@@ -61,6 +61,19 @@ type rustChatInput struct {
 	Thread      string `json:"thread"`
 	Message     string `json:"message"`
 	Model       string `json:"model,omitempty"`
+	// Bot is the workspace bot id used for the per-bot concurrency cap.
+	// It is not sent to the chat process.
+	Bot string `json:"-"`
+}
+
+const rustChatMaxGlobal = 8
+const rustChatMaxPerBot = 2
+
+func (p rustChatInput) concurrencyBot() string {
+	if p.Bot != "" {
+		return p.Bot
+	}
+	return p.Agent
 }
 
 const rustChatMaxBody = 96 * 1024
@@ -73,10 +86,20 @@ func (b *rustChatBridge) reserve(p rustChatInput) (func(), bool) {
 	key := [2]string{p.Agent, p.Thread}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.running[key] || len(b.running) >= 2 {
+	if _, busy := b.running[key]; busy || len(b.running) >= rustChatMaxGlobal {
 		return nil, false
 	}
-	b.running[key] = true
+	bot := p.concurrencyBot()
+	perBot := 0
+	for _, id := range b.running {
+		if id == bot {
+			perBot++
+		}
+	}
+	if perBot >= rustChatMaxPerBot {
+		return nil, false
+	}
+	b.running[key] = bot
 	return func() {
 		b.mu.Lock()
 		delete(b.running, key)

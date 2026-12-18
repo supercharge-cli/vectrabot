@@ -105,7 +105,7 @@ func (h *botHub) tryRustTurn(ctx context.Context, threadID, input string) (handl
 	h.store.mu.Unlock()
 	defer cancel()
 
-	text, err := h.collaborativeTurn(ctx, rustChatInput{Agent: threadID, Thread: threadID, Message: input, Model: model}, system, source, name)
+	text, err := h.collaborativeTurn(ctx, rustChatInput{Agent: threadID, Thread: threadID, Message: input, Model: model, Bot: source}, system, source, name)
 	h.store.mu.Lock()
 	stopped := errors.Is(ctx.Err(), context.Canceled)
 	if err == nil && ctx.Err() == nil && h.store.threads[threadID] != nil {
@@ -326,7 +326,7 @@ func (h *botHub) reviewWorker(ctx context.Context, tid string, live *threadLive,
 	h.rustCancels[tid] = cancel
 	h.store.mu.Unlock()
 	defer cancel()
-	reply, err := h.completeRustTurn(ctx, rustChatInput{Agent: tid, Thread: tid, Model: model, Message: privateValue.ReplaceAllString(evidence, "[redacted]"), review: true}, system)
+	reply, err := h.completeRustTurn(ctx, rustChatInput{Agent: tid, Thread: tid, Model: model, Bot: bot.ID, Message: privateValue.ReplaceAllString(evidence, "[redacted]"), review: true}, system)
 	h.store.mu.Lock()
 	defer h.store.mu.Unlock()
 	delete(h.rustCancels, tid)

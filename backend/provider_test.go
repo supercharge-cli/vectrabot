@@ -79,6 +79,24 @@ func TestApplyProviderWritesOwnerOnlyBlockAndKeepsUserConfig(t *testing.T) {
 	}
 }
 
+func TestApplyProviderKeepsUserMCPServers(t *testing.T) {
+	original := "[mcp_servers.browseros-neo]\ncommand = \"browseros-neo\"\n\n[mcp.browseros-neo]\nenabled = true\n"
+	path := useConfig(t, original)
+	if _, err := applyProvider(savedMistral()); err != nil {
+		t.Fatal(err)
+	}
+	text := readText(t, path)
+	if !strings.Contains(text, "[mcp_servers.browseros-neo]") || !strings.Contains(text, "[mcp.browseros-neo]") || !strings.Contains(text, `command = "browseros-neo"`) {
+		t.Fatalf("user MCP servers were stripped:\n%s", text)
+	}
+	if _, err := applyProvider(map[string]string{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, path); got != original {
+		t.Fatalf("clearing changed the MCP config:\n%s", got)
+	}
+}
+
 func TestApplyProviderLeavesUserDefaultAndDropsStrayManagedTable(t *testing.T) {
 	path := useConfig(t, "[models]\ndefault = \"mine\"\n\n[model.\"vectra-old\"]\napi_key = \"stale\"\n\n[ui]\ntheme = \"dark\"\n")
 	if _, err := applyProvider(savedMistral()); err != nil {

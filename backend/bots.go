@@ -23,6 +23,10 @@ type botSettings struct {
 	PermissionMode string `json:"permissionMode"`
 	// Mode is the session mode new threads start in: default | plan | ask.
 	Mode string `json:"mode"`
+	// ReasoningEffort is the Supercharge session effort. Empty inherits the
+	// workspace default. "none" is never stored: models that always reason
+	// reject it.
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 }
 
 type botRecord struct {
@@ -238,9 +242,17 @@ func (s *botStore) createLocked(name, instructions, id string) *botRecord {
 		id = newID("bot_")
 	}
 	now := nowMillis()
+	effort := configuredReasoningEffort()
+	for _, existing := range s.bots {
+		if existing.Main {
+			if inherited := validReasoningEffort(existing.Settings.ReasoningEffort); inherited != "" {
+				effort = inherited
+			}
+		}
+	}
 	bot := &botRecord{ID: id, Name: name, Instructions: strings.TrimSpace(instructions), Color: s.freshColorLocked(), CreatedAt: now, UpdatedAt: now,
 		AvatarKind: "generated", AvatarShape: "circle", Main: len(s.bots) == 0,
-		Settings: botSettings{PermissionMode: "always-approve", Mode: "default"}}
+		Settings: botSettings{PermissionMode: "always-approve", Mode: "default", ReasoningEffort: effort}}
 	s.bots = append(s.bots, bot)
 	t := s.newThreadLocked(bot, "")
 	bot.ThreadID = t.ID

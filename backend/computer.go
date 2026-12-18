@@ -130,12 +130,32 @@ func (d *desktopBridge) serveStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	_, loose, err := d.status(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "connected": false, "desktop": false, "handoff": false, "botId": botID, "error": errDesktopUnavailable.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"enabled": false, "connected": false, "desktop": false, "handoff": false,
+			"botId": botID, "sharedDesktop": sharedDesktop(botID), "error": errDesktopUnavailable.Error(),
+		})
 		return
 	}
 	loose["enabled"] = true
 	loose["connected"] = true
+	loose["botId"] = botID
+	loose["sharedDesktop"] = sharedDesktop(botID)
 	writeJSON(w, http.StatusOK, loose)
+}
+
+// sharedDesktop reports that this bot is on the main desktop rather than a
+// private slot whose sidecar is actually up. The main bot's own desktop is
+// not marked shared.
+func sharedDesktop(botID string) bool {
+	owner := desktopOwner(botID)
+	if owner == "main" {
+		return false
+	}
+	slot := assignedDesktopSlot(owner)
+	if slot <= 0 {
+		return true
+	}
+	return !sidecarReachable(desktopForSlot(owner, slot).port)
 }
 
 type handoffRequest struct {

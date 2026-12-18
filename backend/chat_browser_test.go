@@ -66,6 +66,30 @@ func TestParseBrowserActionIgnoresOrdinaryReplies(t *testing.T) {
 	}
 }
 
+func TestOpenChatBrowserUsesEachBotsDesktop(t *testing.T) {
+	t.Setenv("VECTRABOT_DESKTOP_START", filepath.Join(t.TempDir(), "missing-start.sh"))
+	t.Setenv("VECTRABOT_DISPLAY", ":99")
+	t.Setenv("SUPERAGENT_BROWSER_SIDECAR_PORT", "9223")
+	if got := cdpPortFor(ensureBotDesktop("main")); got != "9222" {
+		t.Fatalf("chief cdp port %s", got)
+	}
+	owner := "browserbot"
+	slotDir := filepath.Join("/tmp/supercharge-browser/bots", owner)
+	if err := os.MkdirAll(slotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(slotDir) })
+	if err := os.WriteFile(filepath.Join(slotDir, "slot"), []byte("2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := sidecarReachable
+	sidecarReachable = func(port string) bool { return port == "13002" }
+	t.Cleanup(func() { sidecarReachable = prev })
+	if got := cdpPortFor(ensureBotDesktop(owner)); got != "12002" {
+		t.Fatalf("non-chief cdp port %s", got)
+	}
+}
+
 func TestCDPPortFollowsTheDesktopSlot(t *testing.T) {
 	for port, want := range map[string]string{"9223": "9222", "9224": "9222", "13001": "12001", "13300": "12300", "": "9222", "8000": "9222"} {
 		if got := cdpPortFor(botDesktop{port: port}); got != want {

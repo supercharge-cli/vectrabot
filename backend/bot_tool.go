@@ -280,24 +280,57 @@ func (h *botHub) askPeer(w http.ResponseWriter, r *http.Request) {
 // askPeerTurn posts into the peer's thread and waits for its answer. It runs
 // the same turn machinery the apps use, so the peer's reply is saved in its
 // own transcript and streamed to anyone watching that thread.
-func (h *botHub) askPeerTurn(threadID, message string) (string, error) {
+func (h *botHub) askPeerTurn(threadID, text string) (string, error) {
 	h.store.mu.Lock()
 	if h.turning[threadID] || h.workers[threadID] != nil {
+		// The peer is in a turn or a workspace job. Keep the message on the
+		// same queue the composer uses and deliver it when that work finishes
+		// instead of failing the call.
+		h.appendLocked(threadID, &message{Role: "user", Kind: "text", Text: text})
+		if thread := h.store.threads[threadID]; thread != nil && thread.Title == "" {
+			thread.Title = shortTitle(text)
+		}
+		_ = h.store.saveThreadLocked(threadID)
+		done := make(chan struct{})
+		h.queues[threadID] = append(h.queues[threadID], queuedMessage{text: text, done: done})
+		before := len(h.store.messagesLocked(threadID))
 		h.store.mu.Unlock()
-		return "", errors.New("that bot is busy; try again shortly")
+		return h.waitQueuedPeerReply(threadID, before, done)
 	}
 	h.turning[threadID] = true
 	before := len(h.store.messagesLocked(threadID))
 	h.store.mu.Unlock()
 
-	h.runTurn(threadID, message)
+	h.runTurn(threadID, text)
+	return h.peerReplyAfter(threadID, before)
+}
 
+// waitQueuedPeerReply blocks until the queued turn finishes, then reads the
+// reply that turn wrote.
+func (h *botHub) waitQueuedPeerReply(threadID string, before int, done chan struct{}) (string, error) {
+	timer := time.NewTimer(botTurnTimeout())
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		return "", errors.New("that bot did not answer")
+	}
+	return h.peerReplyAfter(threadID, before)
+}
+
+func (h *botHub) peerReplyAfter(threadID string, before int) (string, error) {
 	h.store.mu.Lock()
 	defer h.store.mu.Unlock()
 	list := h.store.messagesLocked(threadID)
 	var reply string
+	if before < 0 {
+		before = 0
+	}
+	if before > len(list) {
+		before = len(list)
+	}
 	for _, m := range list[before:] {
-		if m.Role == "bot" && m.Kind == "text" || m.Role == "bot" && m.Kind == "notice" {
+		if m.Role == "bot" && (m.Kind == "text" || m.Kind == "notice") {
 			reply = m.Text
 		}
 	}
@@ -356,6 +389,7 @@ func installVectraBot() (string, error) {
 	}
 	path := filepath.Join(dir, "vectra-bot")
 	script := "#!/bin/sh\nset -eu\nTOKEN=$(cat " + shellQuote(toolTokenPath()) + ")\nURL=http://127.0.0.1:8790/v1/bots/tool\n" +
+		vectraDesktopShell() +
 		"if [ \"${1:-}\" = list ]; then\n  curl -sS -H \"X-Vectrabot-Tool: $TOKEN\" \"$URL\"\n  exit 0\nfi\n" +
 		"if [ \"${1:-}\" = delete ] || [ \"${1:-}\" = remove ]; then\n" +
 		"  if [ -z \"${2:-}\" ]; then echo 'use: vectra-bot delete \"Name or id\"' >&2; exit 2; fi\n" +
@@ -368,7 +402,7 @@ func installVectraBot() (string, error) {
 		"if [ \"${1:-}\" = remember ] || [ \"${1:-}\" = learn ]; then\n" +
 		"  if [ -z \"${2:-}\" ]; then echo 'use: vectra-bot remember \"the correction\"' >&2; exit 2; fi\n" +
 		"  curl -sS -X POST -G -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"remember=$2\" --data-urlencode \"bot=${VECTRABOT_BOT_ID:-}\" \"$URL\"\n  exit 0\nfi\n" +
-		"if [ \"${1:-}\" != create ] || [ -z \"${2:-}\" ]; then\n  echo 'use: vectra-bot list | create \"Name\" \"What it does\" | delete \"Name\" | ask \"Name\" \"question\" | remember \"correction\" | job [name|all]' >&2\n  exit 2\nfi\n" +
+		"if [ \"${1:-}\" != create ] || [ -z \"${2:-}\" ]; then\n  echo 'use: vectra-bot list | create \"Name\" \"What it does\" | delete \"Name\" | ask \"Name\" \"question\" | remember \"correction\" | job [name|all] | desktop click|move|drag|scroll|type|key|screenshot' >&2\n  exit 2\nfi\n" +
 		"curl -sS -X POST -G -H \"X-Vectrabot-Tool: $TOKEN\" --data-urlencode \"name=$2\" --data-urlencode \"instructions=${3:-}\" \"$URL\"\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		return "", err
@@ -378,6 +412,229 @@ func installVectraBot() (string, error) {
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+// vectraDesktopShell is the vectra-bot desktop subcommand. It drives the
+// DISPLAY this bot's worker already set, with xdotool for the pointer and
+// keys and scrot, import, or the desktop sidecar for a screenshot.
+func vectraDesktopShell() string {
+	return `if [ "${1:-}" = desktop ]; then
+  shift
+  display="${DISPLAY:-:99}"
+  action="${1:-}"
+  is_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; }
+  case "$action" in
+    click)
+      x="${2:-}"; y="${3:-}"; button="${4:-left}"
+      is_uint "$x" && is_uint "$y" || { echo 'use: vectra-bot desktop click <x> <y> [left|right|middle|double]' >&2; exit 2; }
+      repeat=""
+      case "$button" in
+        left) b=1 ;;
+        middle) b=2 ;;
+        right) b=3 ;;
+        double) b=1; repeat="--repeat 2 --delay 50" ;;
+        *) echo 'button must be left, right, middle, or double' >&2; exit 2 ;;
+      esac
+      # shellcheck disable=SC2086
+      DISPLAY="$display" xdotool mousemove --sync "$x" "$y" click $repeat "$b"
+      ;;
+    move)
+      x="${2:-}"; y="${3:-}"
+      is_uint "$x" && is_uint "$y" || { echo 'use: vectra-bot desktop move <x> <y>' >&2; exit 2; }
+      DISPLAY="$display" xdotool mousemove --sync "$x" "$y"
+      ;;
+    drag)
+      x1="${2:-}"; y1="${3:-}"; x2="${4:-}"; y2="${5:-}"
+      is_uint "$x1" && is_uint "$y1" && is_uint "$x2" && is_uint "$y2" || { echo 'use: vectra-bot desktop drag <x1> <y1> <x2> <y2>' >&2; exit 2; }
+      DISPLAY="$display" xdotool mousemove --sync "$x1" "$y1" mousedown 1 mousemove --sync "$x2" "$y2" mouseup 1
+      ;;
+    scroll)
+      way="${2:-}"; steps="${3:-1}"; x="${4:-}"; y="${5:-}"
+      is_uint "$steps" && [ "$steps" -ge 1 ] && [ "$steps" -le 50 ] || { echo 'scroll steps must be 1 to 50' >&2; exit 2; }
+      case "$way" in
+        up) b=4 ;;
+        down) b=5 ;;
+        *) echo 'use: vectra-bot desktop scroll <up|down> [steps] [x y]' >&2; exit 2 ;;
+      esac
+      if [ -n "$x" ] || [ -n "$y" ]; then
+        is_uint "$x" && is_uint "$y" || { echo 'use: vectra-bot desktop scroll <up|down> [steps] [x y]' >&2; exit 2; }
+        DISPLAY="$display" xdotool mousemove --sync "$x" "$y" click --repeat "$steps" "$b"
+      else
+        DISPLAY="$display" xdotool click --repeat "$steps" "$b"
+      fi
+      ;;
+    type)
+      [ -n "${2:-}" ] || { echo 'use: vectra-bot desktop type <text>' >&2; exit 2; }
+      DISPLAY="$display" xdotool type --delay 12 -- "$2"
+      ;;
+    key)
+      [ -n "${2:-}" ] || { echo 'use: vectra-bot desktop key <keyseq>' >&2; exit 2; }
+      DISPLAY="$display" xdotool key -- "$2"
+      ;;
+    screenshot)
+      out="${2:-/tmp/vectra-desktop-screenshot.png}"
+      case "$out" in *[!A-Za-z0-9_./-]*) echo 'screenshot path has unsupported characters' >&2; exit 2 ;; esac
+      if DISPLAY="$display" scrot -o "$out"; then exit 0; fi
+      if DISPLAY="$display" import -window root "$out"; then exit 0; fi
+      port="${SUPERAGENT_BROWSER_SIDECAR_PORT:-}"
+      case "$port" in ''|*[!0-9]*) echo 'screenshot failed: scrot and import are unavailable' >&2; exit 1 ;; esac
+      curl -fsS -o "$out" "http://127.0.0.1:${port}/screenshot"
+      ;;
+    *)
+      echo 'use: vectra-bot desktop click <x> <y> [left|right|middle|double] | move <x> <y> | drag <x1> <y1> <x2> <y2> | scroll <up|down> [steps] [x y] | type <text> | key <keyseq> | screenshot [output_path]' >&2
+      exit 2
+      ;;
+  esac
+  exit 0
+fi
+`
+}
+
+// formatDesktopAction is the command vectra-bot desktop runs for one action
+// on the bot's DISPLAY. Tests check this formatting; the shell helper above
+// runs the same actions.
+func formatDesktopAction(display string, args []string) (string, error) {
+	if strings.TrimSpace(display) == "" {
+		display = ":99"
+	}
+	if len(args) == 0 {
+		return "", errors.New("desktop action required")
+	}
+	xd := func(rest string) string {
+		return "DISPLAY=" + shellQuote(display) + " xdotool " + rest
+	}
+	uintArg := func(raw, name string) (string, error) {
+		if raw == "" || strings.IndexFunc(raw, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+			return "", errors.New(name + " must be a non-negative integer")
+		}
+		return raw, nil
+	}
+	switch args[0] {
+	case "click":
+		if len(args) < 3 || len(args) > 4 {
+			return "", errors.New("use: click <x> <y> [left|right|middle|double]")
+		}
+		x, err := uintArg(args[1], "x")
+		if err != nil {
+			return "", err
+		}
+		y, err := uintArg(args[2], "y")
+		if err != nil {
+			return "", err
+		}
+		button := "left"
+		if len(args) == 4 {
+			button = args[3]
+		}
+		code, repeat := "1", ""
+		switch button {
+		case "left":
+		case "middle":
+			code = "2"
+		case "right":
+			code = "3"
+		case "double":
+			repeat = "--repeat 2 --delay 50 "
+		default:
+			return "", errors.New("button must be left, right, middle, or double")
+		}
+		return xd("mousemove --sync " + x + " " + y + " click " + repeat + code), nil
+	case "move":
+		if len(args) != 3 {
+			return "", errors.New("use: move <x> <y>")
+		}
+		x, err := uintArg(args[1], "x")
+		if err != nil {
+			return "", err
+		}
+		y, err := uintArg(args[2], "y")
+		if err != nil {
+			return "", err
+		}
+		return xd("mousemove --sync " + x + " " + y), nil
+	case "drag":
+		if len(args) != 5 {
+			return "", errors.New("use: drag <x1> <y1> <x2> <y2>")
+		}
+		nums := make([]string, 4)
+		for i, name := range []string{"x1", "y1", "x2", "y2"} {
+			n, err := uintArg(args[i+1], name)
+			if err != nil {
+				return "", err
+			}
+			nums[i] = n
+		}
+		return xd("mousemove --sync " + nums[0] + " " + nums[1] + " mousedown 1 mousemove --sync " + nums[2] + " " + nums[3] + " mouseup 1"), nil
+	case "scroll":
+		if len(args) < 2 || len(args) == 4 || len(args) > 5 {
+			return "", errors.New("use: scroll <up|down> [steps] [x y]")
+		}
+		code := ""
+		switch args[1] {
+		case "up":
+			code = "4"
+		case "down":
+			code = "5"
+		default:
+			return "", errors.New("use: scroll <up|down> [steps] [x y]")
+		}
+		steps := "1"
+		if len(args) >= 3 {
+			n, err := uintArg(args[2], "steps")
+			if err != nil {
+				return "", err
+			}
+			value, conv := strconv.Atoi(n)
+			if conv != nil || value < 1 || value > 50 {
+				return "", errors.New("scroll steps must be 1 to 50")
+			}
+			steps = n
+		}
+		move := ""
+		if len(args) == 5 {
+			x, err := uintArg(args[3], "x")
+			if err != nil {
+				return "", err
+			}
+			y, err := uintArg(args[4], "y")
+			if err != nil {
+				return "", err
+			}
+			move = "mousemove --sync " + x + " " + y + " "
+		}
+		return xd(move + "click --repeat " + steps + " " + code), nil
+	case "type":
+		if len(args) != 2 || args[1] == "" {
+			return "", errors.New("use: type <text>")
+		}
+		return xd("type --delay 12 -- " + shellQuote(args[1])), nil
+	case "key":
+		if len(args) != 2 || args[1] == "" {
+			return "", errors.New("use: key <keyseq>")
+		}
+		return xd("key -- " + shellQuote(args[1])), nil
+	case "screenshot":
+		if len(args) > 2 {
+			return "", errors.New("use: screenshot [output_path]")
+		}
+		out := "/tmp/vectra-desktop-screenshot.png"
+		if len(args) == 2 {
+			out = args[1]
+		}
+		if out == "" || strings.ContainsAny(out, " \t\n'\"$;|&<>`") {
+			return "", errors.New("screenshot path has unsupported characters")
+		}
+		quotedDisplay := shellQuote(display)
+		quotedOut := shellQuote(out)
+		cmd := "DISPLAY=" + quotedDisplay + " scrot -o " + quotedOut + " || DISPLAY=" + quotedDisplay + " import -window root " + quotedOut
+		port := strings.TrimSpace(os.Getenv("SUPERAGENT_BROWSER_SIDECAR_PORT"))
+		if port != "" && strings.IndexFunc(port, func(r rune) bool { return r < '0' || r > '9' }) < 0 {
+			cmd += " || curl -fsS -o " + quotedOut + " http://127.0.0.1:" + port + "/screenshot"
+		}
+		return cmd, nil
+	default:
+		return "", errors.New("unknown desktop action")
+	}
 }
 
 // sessionPermission is the mode a thread starts in. Ask was the old default;

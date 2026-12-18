@@ -334,7 +334,7 @@ func (h *botHub) browserTurn(ctx context.Context, cancel context.CancelFunc, thr
 			return false, true
 		}
 		observation := browserObservationMessage(step, action, res, err)
-		reply, rerr := h.completeRustTurn(ctx, rustChatInput{Agent: threadID, Thread: threadID, Model: model, Message: observation, browserStep: true}, system)
+		reply, rerr := h.completeRustTurn(ctx, rustChatInput{Agent: threadID, Thread: threadID, Model: model, Bot: botID, Message: observation, browserStep: true}, system)
 		if ctx.Err() != nil {
 			break
 		}

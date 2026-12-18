@@ -25,7 +25,7 @@ esac
 	if err := os.WriteFile(bridge, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	b := &rustChatBridge{bin: bridge, db: filepath.Join(dir, "db"), root: dir, running: map[[2]string]bool{}, profiles: map[string]string{}}
+	b := &rustChatBridge{bin: bridge, db: filepath.Join(dir, "db"), root: dir, running: map[[2]string]string{}, profiles: map[string]string{}}
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
 		if err := b.ensureProfile(ctx, "a", "You are A.", nil); err != nil {

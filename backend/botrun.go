@@ -42,6 +42,9 @@ type botHub struct {
 	// store.mu.
 	workers       map[string]*workerRun
 	workerCancels map[string]context.CancelFunc
+	// inflightDone is closed when the turn started for a queued message
+	// finishes, so a peer waiting on that message can read the reply.
+	inflightDone map[string]chan struct{}
 
 	// routines drops a deleted bot's schedules; set once routes are wired.
 	routines *routineStore
@@ -52,6 +55,9 @@ type botHub struct {
 type queuedMessage struct {
 	text     string
 	clientID string
+	// done is closed when the turn that delivers this message finishes.
+	// Nil for ordinary composer messages that nobody is waiting on.
+	done chan struct{}
 }
 
 type botRuntime struct {
@@ -97,6 +103,8 @@ func (w *workerRun) logf(format string, args ...any) {
 const maxJobLogLines = 200
 
 // logUpdate records one meaningful ACP update on the job's log.
+// Agent prose stays off this log: the UI shows milestones, not the worker's
+// private narration.
 func (w *workerRun) logUpdate(u sessionUpdate) {
 	switch u.SessionUpdate {
 	case "tool_call", "tool_call_update":
@@ -107,13 +115,30 @@ func (w *workerRun) logUpdate(u sessionUpdate) {
 			}
 			w.logf("%s", line)
 		}
-	case "agent_message_chunk":
-		var text struct {
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(u.Content, &text) == nil && strings.TrimSpace(text.Text) != "" {
-			w.logf("said: %s", clipLine(text.Text, 160))
-		}
+	}
+}
+
+const jobPublicTail = 40
+
+// jobSnapshot is the live job view on session.job: state plus a bounded
+// milestone tail. It copies the lines so a later append cannot mutate a
+// payload already handed to the UI.
+func jobSnapshot(run *workerRun) map[string]any {
+	stateName := run.state
+	if stateName == "" {
+		stateName = "running"
+	}
+	tail := run.lines
+	if len(tail) > jobPublicTail {
+		tail = tail[len(tail)-jobPublicTail:]
+	}
+	lines := append([]string(nil), tail...)
+	return map[string]any{
+		"task":       run.task,
+		"startedAt":  run.startedAt.UnixMilli(),
+		"state":      stateName,
+		"lines":      lines,
+		"milestones": lines,
 	}
 }
 
@@ -260,8 +285,10 @@ func e2bAgentEnv(botID string) []string {
 		"XAUTHORITY=" + desk.runtime + "/Xauthority",
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + desk.runtime + "/bus",
 		"SUPERAGENT_BROWSER_SIDECAR_PORT=" + desk.port,
+		"SUPERAGENT_DESKTOP_BOT_ID=" + desk.owner,
 		"VECTRA_BROWSER_OWNER=" + desk.owner,
 	}
+	env = append(env, playwrightBrowsersEnv()...)
 	if id := sandboxID(); id != "" {
 		env = append(env, "SUPERCHARGE_SANDBOX_ID="+id, "E2B_SANDBOX_ID="+id)
 	}
@@ -334,15 +361,14 @@ func ensureBotDesktop(botID string) botDesktop {
 	started := false
 	if info, err := os.Stat(script); err == nil && !info.IsDir() {
 		started = true
-		// Clear a stale X lock left by an earlier boot for this bot's own
-		// display, not only for the main desktop, or the starter exits and
-		// this bot's sidecar never listens.
-		if prior := assignedDesktopSlot(owner); owner == "main" || prior > 0 {
-			releaseDeadDisplay(desktopForSlot(owner, prior).display)
-		}
+		// Clear a stale X lock left by an earlier boot before the starter
+		// runs. A slotted bot whose lock is still on disk otherwise exits
+		// before its sidecar listens. The main desktop is cleared the same way.
+		releaseDeadDisplay(desktopForSlot(owner, assignedDesktopSlot(owner)).display)
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		cmd := exec.CommandContext(ctx, "bash", script)
 		cmd.Env = append(os.Environ(), "SUPERAGENT_DESKTOP_BOT_ID="+owner, "SUPERCHARGE_RUNTIME_MODE=e2b")
+		cmd.Env = append(cmd.Env, playwrightBrowsersEnv()...)
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
@@ -368,19 +394,62 @@ func ensureBotDesktop(botID string) botDesktop {
 	}
 	desk := desktopForSlot(owner, slot)
 	desk.owner = owner
-	if owner == "main" && !sidecarUp(desk.port) {
+	if slot > 0 {
+		// The slot file can outlive the X server. Drop a dead lock before
+		// checking the sidecar so a restart can bind the same display.
+		releaseDeadDisplay(desk.display)
+	}
+	if started && !sidecarReachable(desk.port) {
+		waitSidecar(desk.port)
+	}
+	if owner == "main" && !sidecarReachable(desk.port) {
 		alt := "9224"
 		if desk.port == "9224" {
 			alt = "9223"
 		}
-		if sidecarUp(alt) {
+		if sidecarReachable(alt) {
 			desk.port = alt
 		}
 	}
-	if started && !sidecarUp(desk.port) {
-		waitSidecar(desk.port)
+	if slot > 0 && !sidecarReachable(desk.port) {
+		log.Printf("desktop sidecar for %s is not reachable on %s; using the main desktop", owner, desk.port)
+		desk = desktopForSlot(owner, 0)
+		desk.owner = owner
+		if !sidecarReachable(desk.port) {
+			alt := "9224"
+			if desk.port == "9224" {
+				alt = "9223"
+			}
+			if sidecarReachable(alt) {
+				desk.port = alt
+			}
+		}
 	}
 	return desk
+}
+
+// playwrightBrowsersDir is where the image keeps the browser binaries.
+// VECTRABOT_PLAYWRIGHT_BROWSERS overrides it in tests.
+func playwrightBrowsersDir() string {
+	if dir := strings.TrimSpace(os.Getenv("VECTRABOT_PLAYWRIGHT_BROWSERS")); dir != "" {
+		return dir
+	}
+	return "/opt/ms-playwright"
+}
+
+// playwrightBrowsersEnv sets PLAYWRIGHT_BROWSERS_PATH when the image directory
+// exists and the variable is not already set, so a per-bot desktop and the
+// worker both find the browsers.
+func playwrightBrowsersEnv() []string {
+	if strings.TrimSpace(os.Getenv("PLAYWRIGHT_BROWSERS_PATH")) != "" {
+		return nil
+	}
+	dir := playwrightBrowsersDir()
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	return []string{"PLAYWRIGHT_BROWSERS_PATH=" + dir}
 }
 
 // assignedDesktopSlot returns the slot the image starter wrote for this bot,
@@ -399,6 +468,10 @@ func assignedDesktopSlot(owner string) int {
 	}
 	return n
 }
+
+// sidecarReachable is the status probe. Tests replace it to simulate a live
+// private sidecar without binding its port.
+var sidecarReachable = sidecarUp
 
 func sidecarUp(port string) bool {
 	client := http.Client{Timeout: 700 * time.Millisecond}
@@ -432,7 +505,7 @@ func releaseDeadDisplay(display string) {
 
 func waitSidecar(port string) {
 	for i := 0; i < 40; i++ {
-		if sidecarUp(port) {
+		if sidecarReachable(port) {
 			return
 		}
 		time.Sleep(250 * time.Millisecond)
@@ -485,6 +558,18 @@ func (h *botHub) runtimeFor(ctx context.Context, botID string) (*botRuntime, err
 	return rt, nil
 }
 
+// sessionOpenParams opens or reloads a session without replacing MCP servers.
+// An empty mcpServers list would drop servers from the shared Supercharge
+// config, including a user-registered browseros-neo server. Every bot uses
+// that one config, so the field is left unset.
+func sessionOpenParams(cwd, sessionID string) map[string]any {
+	params := map[string]any{"cwd": cwd}
+	if sessionID != "" {
+		params["sessionId"] = sessionID
+	}
+	return params
+}
+
 type sessionReply struct {
 	SessionID     string          `json:"sessionId"`
 	Modes         json.RawMessage `json:"modes"`
@@ -509,6 +594,7 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 		return nil, nil, errNotFound
 	}
 	botID, saved, settings, wantMode := bot.ID, thread.SessionID, bot.Settings, thread.Mode
+	reasoning := reasoningForBot(bot, h.store.bots)
 	if wantMode == "plan" || wantMode == "ask" {
 		wantMode = ""
 	}
@@ -544,7 +630,7 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 		rt.sessions[saved] = threadID
 		h.live[threadID] = live
 		h.store.mu.Unlock()
-		err := rt.conn.call(ctx, "session/load", map[string]any{"sessionId": saved, "cwd": h.root, "mcpServers": []any{}}, &reply)
+		err := rt.conn.call(ctx, "session/load", sessionOpenParams(h.root, saved), &reply)
 		if err == nil {
 			reply.SessionID = saved
 			loaded = true
@@ -557,7 +643,7 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 		}
 	}
 	if !loaded {
-		if err := rt.conn.call(ctx, "session/new", map[string]any{"cwd": h.root, "mcpServers": []any{}}, &reply); err != nil {
+		if err := rt.conn.call(ctx, "session/new", sessionOpenParams(h.root, ""), &reply); err != nil {
 			return nil, nil, fmt.Errorf("could not open a session: %w", err)
 		}
 	}
@@ -591,6 +677,12 @@ func (h *botHub) openSession(ctx context.Context, threadID string) (*botRuntime,
 		if settings.PermissionMode != "" {
 			h.setConfigOn(ctx, threadID, rt, live, "permission_mode", settings.PermissionMode)
 		}
+	}
+	// A fresh non-main session comes back with reasoning_effort "none", which
+	// the model rejects. The main bot's saved session already has a real
+	// effort, so only replace a missing or "none" value.
+	if effort, apply := reasoningEffortToApply(live.configOptions, reasoning); apply {
+		_ = h.setConfigOn(ctx, threadID, rt, live, "reasoning_effort", effort)
 	}
 	if wantMode != "" && wantMode != live.modeID {
 		if err := rt.conn.call(ctx, "session/set_mode", map[string]any{"sessionId": live.sessionID, "modeId": wantMode}, nil); err == nil {
@@ -640,7 +732,7 @@ func (h *botHub) sessionStateLocked(threadID string) map[string]any {
 	// A background job leaves the composer free, so it is reported separately
 	// from busy: the apps can show a job running while chat still works.
 	if run := h.workers[threadID]; run != nil {
-		state["job"] = map[string]any{"task": run.task, "startedAt": run.startedAt.UnixMilli()}
+		state["job"] = jobSnapshot(run)
 	}
 	t := h.store.threads[threadID]
 	if t != nil {
@@ -1045,10 +1137,26 @@ func (h *botHub) finishWorker(threadID string, err error, stopReason string) {
 		h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "The workspace job was cancelled."})
 	}
 	_ = h.store.saveThreadLocked(threadID)
+	var next queuedMessage
+	if !h.turning[threadID] {
+		if q := h.queues[threadID]; len(q) > 0 {
+			next = q[0]
+			h.queues[threadID] = q[1:]
+			if next.done != nil {
+				if h.inflightDone == nil {
+					h.inflightDone = map[string]chan struct{}{}
+				}
+				h.inflightDone[threadID] = next.done
+			}
+		}
+	}
 	// publishSession takes store.mu itself; calling it while holding the lock
 	// deadlocked the host once a job ended, and every later request hung.
 	h.store.mu.Unlock()
 	h.publishSession(threadID)
+	if next.text != "" {
+		h.runQueued(threadID, next)
+	}
 }
 
 // botIntro is the first block of a new session: who the bot is.
@@ -1129,6 +1237,11 @@ func (h *botHub) finishTurn(threadID string, live *threadLive, stopReason string
 		}
 	}
 	delete(h.turning, threadID)
+	var signal chan struct{}
+	if ch := h.inflightDone[threadID]; ch != nil {
+		delete(h.inflightDone, threadID)
+		signal = ch
+	}
 	// A provider change arrived mid-turn: replace the process now it is idle.
 	if t := h.store.threads[threadID]; t != nil {
 		if rt := h.runtimes[t.BotID]; rt != nil && h.replaceableLocked(rt) {
@@ -1142,6 +1255,12 @@ func (h *botHub) finishTurn(threadID string, live *threadLive, stopReason string
 	if q := h.queues[threadID]; err == nil && len(q) > 0 {
 		next = q[0]
 		h.queues[threadID] = q[1:]
+		if next.done != nil {
+			if h.inflightDone == nil {
+				h.inflightDone = map[string]chan struct{}{}
+			}
+			h.inflightDone[threadID] = next.done
+		}
 	}
 	var rpc *rpcError
 	if errors.As(err, &rpc) && rpc.Code == -32602 && strings.Contains(rpc.Error(), "unknown session") {
@@ -1164,6 +1283,9 @@ func (h *botHub) finishTurn(threadID string, live *threadLive, stopReason string
 		errText = err.Error()
 	}
 	h.store.mu.Unlock()
+	if signal != nil {
+		close(signal)
+	}
 	h.publishTurn(threadID, false, stopReason, errText)
 	h.publishSession(threadID)
 	if next.text != "" {
@@ -1176,7 +1298,12 @@ func (h *botHub) finishTurn(threadID string, live *threadLive, stopReason string
 func (h *botHub) runQueued(threadID string, next queuedMessage) {
 	h.store.mu.Lock()
 	if h.store.threads[threadID] == nil || h.turning[threadID] {
+		ch := h.inflightDone[threadID]
+		delete(h.inflightDone, threadID)
 		h.store.mu.Unlock()
+		if ch != nil {
+			close(ch)
+		}
 		return
 	}
 	h.turning[threadID] = true

@@ -23,14 +23,53 @@ func TestSandboxBriefUsesTheRealId(t *testing.T) {
 
 func TestSandboxBriefTypesOnTheBotDisplay(t *testing.T) {
 	t.Setenv("E2B_SANDBOX_ID", "sbx-test")
-	t.Setenv("VECTRABOT_DESKTOP_START", "")
+	t.Setenv("VECTRABOT_DESKTOP_START", filepath.Join(t.TempDir(), "missing-start.sh"))
 	t.Setenv("VECTRABOT_DISPLAY", ":21")
 	text := sandboxBrief("bot_test")
-	if !strings.Contains(text, "DISPLAY=:") || strings.Contains(text, "DISPLAY=:99") {
+	if !strings.Contains(text, "DISPLAY=:21") || strings.Contains(text, "DISPLAY=:99") {
 		t.Fatalf("brief does not use a bot display: %s", text)
 	}
-	if !strings.Contains(text, "You have your own desktop") {
-		t.Fatalf("brief does not tell the bot it has its own desktop: %s", text)
+	if !strings.Contains(text, "share the main desktop") || strings.Contains(text, "You have your own desktop") {
+		t.Fatalf("a bot on the main display must not be told it has a private desktop: %s", text)
+	}
+	for _, want := range []string{
+		"full mouse, keyboard, and screenshot",
+		"vectra-bot desktop click",
+		"vectra-bot desktop screenshot",
+		"browser_*",
+		"browseros-neo",
+		"xdotool",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in %s", want, text)
+		}
+	}
+}
+
+func TestSandboxBriefPrivateDesktopAndChief(t *testing.T) {
+	t.Setenv("E2B_SANDBOX_ID", "sbx-test")
+	t.Setenv("VECTRABOT_DESKTOP_START", filepath.Join(t.TempDir(), "missing-start.sh"))
+	t.Setenv("VECTRABOT_DISPLAY", ":99")
+	t.Setenv("SUPERAGENT_BROWSER_SIDECAR_PORT", "9223")
+	chief := sandboxBrief("main")
+	if !strings.Contains(chief, "You have your own desktop on DISPLAY=:99") || !strings.Contains(chief, "browseros-neo") {
+		t.Fatalf("chief brief: %s", chief)
+	}
+	owner := "privatebot"
+	slotDir := filepath.Join("/tmp/supercharge-browser/bots", owner)
+	if err := os.MkdirAll(slotDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(slotDir) })
+	if err := os.WriteFile(filepath.Join(slotDir, "slot"), []byte("3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := sidecarReachable
+	sidecarReachable = func(port string) bool { return port == "13003" }
+	t.Cleanup(func() { sidecarReachable = prev })
+	text := sandboxBrief(owner)
+	if !strings.Contains(text, "You have your own desktop on DISPLAY=:102") || strings.Contains(text, "share the main desktop") {
+		t.Fatalf("private brief: %s", text)
 	}
 }
 

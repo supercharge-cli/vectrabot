@@ -81,13 +81,10 @@ func sandboxBrief(botID string) string {
 		b.WriteString("When you share a server, write that full link. Never send localhost, 127.0.0.1, or a bare port for the person to type into the preview.\n")
 		fmt.Fprintf(&b, "Examples: %s and %s\n", previewURL(3000, id, domain), previewURL(5173, id, domain))
 	}
-	b.WriteString("You have your own desktop, separate from the other bots. Control it with desktop_observe and desktop_action. Do not use another bot's display.\n")
+	b.WriteString(desktopControlBrief(botID))
 	b.WriteString("Those calls are for you. Do not put a screenshot in the chat unless the person asked to see the screen, or you are showing a result they asked for.\n")
 	b.WriteString("Observe, act on that frame only, then observe again. Do one small step at a time.\n")
 	b.WriteString("Click the window you will type into before typing.\n")
-	if desk := ensureBotDesktop(botID); desk.display != "" {
-		fmt.Fprintf(&b, "desktop_action type often inserts nothing, or only ^M. After the click, type with that display instead: DISPLAY=%s xdotool type --delay 12 -- 'the text' && DISPLAY=%s xdotool key Return.\n", desk.display, desk.display)
-	}
 	b.WriteString("Use run_terminal_command for shell work that does not need the picture. Observe again after either one.\n")
 	b.WriteString("If the screen did not change, click that window again and retry once.\n")
 	b.WriteString("Do not launch a guessed application when that window is already open.\n")
@@ -101,6 +98,27 @@ func sandboxBrief(botID string) string {
 	b.WriteString("Only a challenge that is scored rather than answered, such as reCAPTCHA v3 or Cloudflare Turnstile, stays with the person: there is nothing to solve there, so explain that plainly and call browser_handoff with action start.\n")
 	b.WriteString("Passwords, MFA codes, passkeys, OAuth consent, and payment details are still the person's. Call browser_handoff for those and never ask them to paste a secret into the chat.\n")
 	b.WriteString("</sandbox>")
+	return b.String()
+}
+
+// desktopControlBrief tells this bot which DISPLAY it actually has and how to
+// drive the pointer, keyboard, screenshot, and browser on it.
+func desktopControlBrief(botID string) string {
+	desk := ensureBotDesktop(botID)
+	if desk.display == "" {
+		return ""
+	}
+	var b strings.Builder
+	if sharedDesktop(botID) {
+		fmt.Fprintf(&b, "You share the main desktop on DISPLAY=%s. Other bots without a private display use this same screen, so your clicks and typing land there. Do not claim a private desktop.\n", desk.display)
+	} else {
+		fmt.Fprintf(&b, "You have your own desktop on DISPLAY=%s, separate from the other bots. Do not use another bot's display.\n", desk.display)
+	}
+	fmt.Fprintf(&b, "You have full mouse, keyboard, and screenshot control on DISPLAY=%s. Use desktop_observe and desktop_action, vectra-bot desktop, or DISPLAY=%s xdotool.\n", desk.display, desk.display)
+	fmt.Fprintf(&b, "Mouse and keys: vectra-bot desktop click <x> <y> [left|right|middle|double]; move <x> <y>; drag <x1> <y1> <x2> <y2>; scroll <up|down> [steps] [x y]; type <text>; key <keyseq>. The same actions work as DISPLAY=%s xdotool.\n", desk.display)
+	b.WriteString("Screenshots: desktop_observe, or vectra-bot desktop screenshot [output_path]. That command tries scrot, then import, then the desktop sidecar.\n")
+	fmt.Fprintf(&b, "desktop_action type often inserts nothing, or only ^M. After the click, type with that display instead: DISPLAY=%s xdotool type --delay 12 -- 'the text' && DISPLAY=%s xdotool key Return. Or run: vectra-bot desktop type 'the text' && vectra-bot desktop key Return.\n", desk.display, desk.display)
+	b.WriteString("Browser: use the built-in Chromium through the browser_* tools and Chrome DevTools (CDP) on this desktop. If a user-configured browseros-neo MCP server is installed in Supercharge, it is shared and available to every bot, including you.\n")
 	return b.String()
 }
 

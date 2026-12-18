@@ -185,7 +185,7 @@ func (h *botHub) consult(ctx context.Context, in rustChatInput, system, name str
 		}
 		key := fmt.Sprintf("peer_%x", sha256.Sum256([]byte(in.Thread+"\x00"+m.ID)))[:45]
 		prompt := "You are " + m.Name + " advising " + name + " in this workspace." + botProfileDetails(&m.profile) + "\nAnswer the question directly and briefly. You cannot execute tools, authorize actions or delegate. Do not claim to have performed work."
-		reply, err := h.completeRustTurn(ctx, rustChatInput{Agent: key, Thread: key, Model: m.profile.Settings.Model, Message: recent + question}, prompt)
+		reply, err := h.completeRustTurn(ctx, rustChatInput{Agent: key, Thread: key, Model: m.profile.Settings.Model, Bot: m.ID, Message: recent + question}, prompt)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
