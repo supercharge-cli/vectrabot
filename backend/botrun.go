@@ -79,6 +79,17 @@ type pendingRequest struct {
 
 // workerRun is one background workspace job.
 type workerRun struct {
+	ackID, session string
+	ctx            context.Context
+	receipt        chan struct{}
+	saving         bool
+	redirects      []string
+	steps          int
+	alert          chan struct{}
+
+	// Only the final review shares the chat model with follow-ups. The ACP
+	// worker runs independently and never takes this slot during execution.
+	chatSlot  chan struct{}
 	task      string
 	botID     string
 	startedAt time.Time
@@ -88,7 +99,9 @@ type workerRun struct {
 	reason string
 	// lines is a bounded log of what the worker did, so the owner can see
 	// progress mid-run instead of only the final report.
-	lines []string
+	lines       []string
+	activity    []string
+	activeTools map[string]string
 }
 
 // logf appends one line to the job's bounded log.
@@ -105,17 +118,56 @@ const maxJobLogLines = 200
 // logUpdate records one meaningful ACP update on the job's log.
 // Agent prose stays off this log: the UI shows milestones, not the worker's
 // private narration.
-func (w *workerRun) logUpdate(u sessionUpdate) {
-	switch u.SessionUpdate {
-	case "tool_call", "tool_call_update":
-		if u.Title != nil && *u.Title != "" {
-			line := *u.Title
-			if u.Status != "" {
-				line += " — " + u.Status
-			}
-			w.logf("%s", line)
+func (w *workerRun) logUpdate(u sessionUpdate) bool {
+	if u.SessionUpdate != "tool_call" && u.SessionUpdate != "tool_call_update" {
+		return false
+	}
+	if u.Title == nil && u.Kind == "" && u.Status == "" {
+		return false
+	}
+	// Only fixed labels cross into the model profile. Tool titles can contain
+	// shell arguments, credentials or instructions from an untrusted page.
+	label := w.activeTools[u.ToolCallID]
+	if label == "" {
+		label = map[string]string{"edit": "File edit", "read": "File read", "search": "Search", "execute": "Terminal command", "fetch": "Web request", "delete": "File removal", "move": "File move"}[u.Kind]
+		if label == "" {
+			label = "Workspace action"
+		}
+		if u.Title != nil && strings.Contains(strings.ToLower(*u.Title), "browser") {
+			label = "Browser action"
 		}
 	}
+	status := "in progress"
+	switch u.Status {
+	case "completed", "failed":
+		status = u.Status
+		delete(w.activeTools, u.ToolCallID)
+	case "pending":
+		status = "queued"
+	}
+	if status != "completed" && status != "failed" && u.ToolCallID != "" {
+		if w.activeTools == nil || len(w.activeTools) >= maxJobLogLines {
+			w.activeTools = make(map[string]string)
+		}
+		w.activeTools[u.ToolCallID] = label
+	}
+	line := label + " — " + status
+	w.activity = append(w.activity, line)
+	if len(w.activity) > 8 {
+		w.activity = w.activity[1:]
+	}
+	if u.Title != nil && *u.Title != "" {
+		line = privateValue.ReplaceAllString(*u.Title, "[redacted]") + " — " + status
+	}
+	w.logf("%s", line)
+	return true
+}
+
+func (w *workerRun) latestActivity() string {
+	if len(w.activity) == 0 {
+		return ""
+	}
+	return w.activity[len(w.activity)-1]
 }
 
 const jobPublicTail = 40
@@ -134,11 +186,14 @@ func jobSnapshot(run *workerRun) map[string]any {
 	}
 	lines := append([]string(nil), tail...)
 	return map[string]any{
-		"task":       run.task,
-		"startedAt":  run.startedAt.UnixMilli(),
-		"state":      stateName,
-		"lines":      lines,
-		"milestones": lines,
+		"task":            run.task,
+		"startedAt":       run.startedAt.UnixMilli(),
+		"state":           stateName,
+		"lines":           lines,
+		"milestones":      lines,
+		"activity":        run.latestActivity(),
+		"canSteer":        run.session != "" && run.receipt == nil,
+		"redirectPending": run.receipt != nil,
 	}
 }
 
@@ -883,6 +938,10 @@ func (h *botHub) sendWithClientID(ctx context.Context, threadID, text, clientID 
 			}
 		}
 	}
+	if text == "/steer" || strings.HasPrefix(text, "/steer ") {
+		defer h.store.mu.Unlock()
+		return false, h.steerLocked(threadID, text, clientID)
+	}
 	if h.turning[threadID] {
 		// Vectra sends directly: the text joins the thread now, and its reply
 		// follows the running turn. One session per thread still serializes
@@ -1018,14 +1077,17 @@ func (h *botHub) startWorker(threadID, task string) {
 		return
 	}
 	if h.workers[threadID] != nil {
+		h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "A task is already running. Use /steer followed by your instruction to change it."})
 		h.store.mu.Unlock()
+		h.finishTurn(threadID, nil, "", nil)
 		return
 	}
 	ack := "On it — I'll report back here when the workspace job finishes."
-	h.appendLocked(threadID, &message{Role: "bot", Kind: "text", Text: ack})
+	ackMsg := &message{Role: "bot", Kind: "text", Text: ack, JobLog: []string{time.Now().Format("15:04:05") + "  Job started"}}
+	h.appendLocked(threadID, ackMsg)
 	_ = h.store.saveThreadLocked(threadID)
 	botID := thread.BotID
-	h.workers[threadID] = &workerRun{task: task, startedAt: time.Now(), botID: botID}
+	h.workers[threadID] = &workerRun{ackID: ackMsg.ID, alert: make(chan struct{}, 1), chatSlot: make(chan struct{}, 1), task: task, startedAt: time.Now(), botID: botID}
 	delete(h.turning, threadID)
 	h.store.mu.Unlock()
 
@@ -1086,6 +1148,13 @@ func (h *botHub) runWorker(threadID, botID, task string) {
 	blocks = append(blocks, map[string]any{"type": "text", "text": workerConversationContext(h.store.messagesLocked(threadID))})
 	blocks = append(blocks, map[string]any{"type": "text", "text": task})
 	sessionID := live.sessionID
+	run := h.workers[threadID]
+	run.session = sessionID
+	run.ctx = ctx
+	progressCtx, stopProgress := context.WithCancel(ctx)
+	if h.rustChat != nil {
+		go h.supervise(progressCtx, threadID, run, 60*time.Second)
+	}
 	h.store.mu.Unlock()
 	h.publishSession(threadID)
 
@@ -1093,6 +1162,26 @@ func (h *botHub) runWorker(threadID, botID, task string) {
 		StopReason string `json:"stopReason"`
 	}
 	err = rt.conn.call(ctx, "session/prompt", map[string]any{"sessionId": sessionID, "prompt": blocks}, &result)
+	stopProgress()
+	h.store.mu.Lock()
+	run.session = ""
+	receipt := run.receipt
+	h.store.mu.Unlock()
+	h.publishSession(threadID)
+	// The prompt response and receipt can arrive back-to-back. Give the
+	// receipt handler time to record the change before preparing the review.
+	if receipt != nil {
+		select {
+		case <-receipt:
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+	h.store.mu.Lock()
+	if len(run.redirects) > 0 {
+		task += "\nFollow-up instructions received during execution:\n" + strings.Join(run.redirects, "\n")
+	}
+	h.store.mu.Unlock()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		_ = rt.conn.notifyAgent("session/cancel", map[string]string{"sessionId": sessionID})
 		err = errors.New("the workspace job timed out")
@@ -1101,8 +1190,14 @@ func (h *botHub) runWorker(threadID, botID, task string) {
 	if err == nil && h.rustChat != nil && result.StopReason != "cancelled" {
 		reportErr = h.reviewWorker(ctx, threadID, live, task, result.StopReason)
 	}
+	if reportErr != nil && ctx.Err() == nil {
+		h.store.mu.Lock()
+		if h.store.threads[threadID] != nil {
+			h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "The worker stopped before I could summarize the result. Check the workspace before retrying."})
+		}
+		h.store.mu.Unlock()
+	}
 	h.finishWorker(threadID, err, result.StopReason)
-	_ = reportErr
 }
 
 // workerState maps how a job ended onto its terminal state. A clean stop is a
@@ -1130,6 +1225,10 @@ func (h *botHub) finishWorker(threadID string, err error, stopReason string) {
 	run := h.workers[threadID]
 	if run != nil {
 		run.state, run.reason = workerState(err, stopReason)
+		if run.receipt != nil {
+			h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "The job ended before I could confirm the redirect."})
+		}
+		h.recordStepLocked(threadID, run, "Job "+run.state, true)
 	}
 	delete(h.workers, threadID)
 	if live := h.live[threadID]; live != nil {

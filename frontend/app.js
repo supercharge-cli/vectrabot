@@ -359,7 +359,7 @@ function onFrame(f) {
     case "turn": {
       const s = state.sessions.get(f.threadId) || {}; s.busy = f.busy; state.sessions.set(f.threadId, s);
       markBusy(f.botId, f.threadId, f.busy);
-      if (f.threadId === state.threadId) { renderComposer(); renderWorking(); if (!f.busy) renderLibrary(); }
+      if (f.threadId === state.threadId) { renderComposer(); if (!f.busy) renderLibrary(); }
       break;
     }
     case "bot": mergeBot(f.bot); break;
@@ -391,6 +391,7 @@ function mergeBot(bot) {
   if (bot.id === state.botId) { renderBotHeader(); renderThreads(); renderSettings(); }
 }
 function touchBotPreview(botId, threadId, m) {
+  if (m.jobLog?.length > 1) return;
   const bot = state.bots.find((b) => b.id === botId); if (!bot) return;
   if ((m.kind === "text" || m.kind === "notice") && m.text) { bot.preview = (m.role === "user" ? "You: " : "") + m.text.replace(/\s+/g, " ").slice(0, 80); bot.lastAt = m.at; }
   const t = bot.tasks?.find((x) => x.threadId === threadId); if (t) t.updatedAt = m.at;
@@ -469,6 +470,9 @@ async function openThread(threadId) {
 }
 function sameTranscript(a, b) {
   if (!a || !b || a.length !== b.length) return false;
+  // The server updates requests in place, even when a later message is unchanged.
+  if (b.some((m, i) => m.kind === "request" && (m.id !== a[i]?.id || m.request?.state !== a[i]?.request?.state))) return false;
+  if (b.some((m, i) => m.jobLog && JSON.stringify(m.jobLog) !== JSON.stringify(a[i]?.jobLog))) return false;
   const lastA = a[a.length - 1], lastB = b[b.length - 1];
   return a[0]?.id === b[0]?.id && lastA?.id === lastB?.id && lastA?.text === lastB?.text && lastA?.tool?.status === lastB?.tool?.status;
 }
@@ -691,7 +695,14 @@ function upsertMessage(threadId, m) {
   }
   const el = document.getElementById("m-" + m.id);
   const scroller = $("#chat-scroll"); const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
-  if (el) el.replaceWith(renderMessage(m, list, list.indexOf(m)));
+  if (el) {
+    const next = renderMessage(m, list, list.indexOf(m));
+    const history = next.querySelector(".job-history");
+    if (history && el.querySelector(".job-history[open]")) history.open = true;
+    const focused = el.contains(document.activeElement);
+    el.replaceWith(next);
+    if (focused && history) history.querySelector("summary").focus({ preventScroll: true });
+  }
   else { $("#chat-empty")?.remove(); const label = needsLabel(list, list.length - 1) ? botLabel(m) : null; if (label) $("#chat-log").insertBefore(label, $("#working")); $("#chat-log").insertBefore(renderMessage(m, list, list.length - 1), $("#working")); }
   renderWorking();
   if (atBottom || m.role === "user") scroller.scrollTop = scroller.scrollHeight;
@@ -722,7 +733,12 @@ function renderChat({ keepScroll = false } = {}) {
   });
 
   const face = h("span", { class: "avatar xs pulse" }); avatar(face, bot, false);
-  log.append(h("div", { id: "working", class: "working", hidden: true }, face, h("span", { id: "working-text" }, "Working")));
+  log.append(h("div", { id: "working", class: "working", hidden: true }, face, h("span", { id: "working-text" }, "Working"),
+    h("button", { id: "redirect-job", class: "btn sm", type: "button", hidden: true,
+      title: "Send a new instruction to the running task", onclick: () => {
+        if (!/^\/steer(?:\s|$)/.test(prompt.value)) prompt.value = "/steer " + prompt.value;
+        updateComposer(); $("#palette").hidden = true; prompt.focus();
+      } }, "Redirect")));
   renderWorking();
   if (!keepScroll) requestAnimationFrame(() => { $("#chat-scroll").scrollTop = $("#chat-scroll").scrollHeight; });
 }
@@ -735,10 +751,20 @@ function renderWorking() {
   const job = s?.job;
   const streaming = busy && last && last.role === "bot" && last.kind === "text";
   const waiting = last?.kind === "request" && last.request?.state === "pending";
-  w.hidden = (!busy && !job) || streaming || waiting;
-  if (!w.hidden) $("#working-text").textContent = job ? `${currentBot()?.name || "The bot"} is working on the job — ask me anything meanwhile` : activityText(list, currentBot());
+  const show = !waiting && (!!job || (busy && !streaming));
+  if (show && w.hidden) {
+    const scroller = $("#chat-scroll");
+    const pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    w.hidden = false;
+    if (pinned) scroller.scrollTop = scroller.scrollHeight;
+  } else w.hidden = !show;
+  const redirect = $("#redirect-job");
+  redirect.hidden = !job?.canSteer && !job?.redirectPending;
+  redirect.disabled = !!job?.redirectPending;
+  redirect.textContent = job?.redirectPending ? "Redirect pending…" : "Redirect";
+  if (!w.hidden) $("#working-text").textContent = job ? (job.activity ? `${currentBot()?.name || "The bot"} · ${job.activity}` : `${currentBot()?.name || "The bot"} is working on the job — ask me anything meanwhile`) : activityText(list, currentBot());
   $$(".msg.agent .caret").forEach((c) => c.remove());
-  if (busy && last?.kind === "text" && last.role === "bot") { const el = document.getElementById("m-" + last.id); const body = el?.querySelector(".body"); if (body) body.innerHTML = markdown(last.text, { streaming: true }); }
+  if (busy && last?.kind === "text" && last.role === "bot") { const el = document.getElementById("m-" + last.id); const body = el?.querySelector(".body"); if (body) body.innerHTML = markdown(displayReply(last.text), { streaming: true }); }
 }
 /** Delivery receipt under a user bubble: sending, sent, or seen by the bot. */
 function receiptFor(m, list, i) {
@@ -768,7 +794,13 @@ function userText(text) {
   }
   return nodes;
 }
+// A quoted routing instruction is not a job event. Hide a stray trailing
+// control line in an assistant reply without changing the stored transcript.
+function displayReply(text) {
+  return String(text || "").replace(/\n+[ \t]*VECTRA_DISPATCH_SUPERCHARGE_V1\s*$/, "");
+}
 function renderMessage(m, list, i) {
+  if (m.role === "bot" && m.kind === "text") m = { ...m, text: displayReply(m.text) };
   const wrap = (cls, ...kids) => h("div", { class: "msg " + cls, id: "m-" + m.id }, ...kids);
   if (m.role === "user") return wrap("user", h("div", { class: "user-col" }, h("div", { class: "bubble" }, ...userText(m.text)), h("div", { class: "meta-line" }, clock(m.at), receiptFor(m, list, i))));
   switch (m.kind) {
@@ -787,6 +819,11 @@ function renderMessage(m, list, i) {
       for (const shot of shots) { const node = mountShot(shot.src, shot.alt); if (node) pictures.push(node); }
       if (pictures.length) bubble.append(shotRow(pictures));
       if (!bubble.childNodes.length) bubble.append(h("div", { class: "body", html: markdown(m.text) }));
+      if (m.jobLog?.length) {
+        bubble.append(h("details", { class: "job-history" },
+          h("summary", {}, "Execution history"),
+          h("ol", {}, m.jobLog.map(line => h("li", {}, line)))));
+      }
       return wrap("agent", bubble);
     }
     case "thought": return wrap("agent", h("details", { class: "thought" }, h("summary", { html: icon("chevron", "sm") + "Thinking" }), h("div", { class: "body" }, m.text)));
@@ -1001,35 +1038,45 @@ function requestCard(r) {
     }
     return card;
   }
-  // questions
+  // Completed questions are a receipt, not a disabled copy of the form.
+  if (!pending) {
+    const { answers = {}, outcome } = r.answer || {};
+    const names = new Set([...(r.questions || []).map(q => q.question), ...Object.keys(answers)]);
+    const pairs = [...names].filter(q => Array.isArray(answers[q]) && answers[q].length);
+    const status = outcome === "skip_interview" ? "Skipped" : outcome === "chat_about_this" ? "Chose to discuss"
+      : outcome === "cancelled" ? "Dismissed" : pairs.length > 1 ? pairs.length + " questions answered" : "Answered";
+    card.append(answered(r, status));
+    if (r.state === "answered" && pairs.length) {
+      const receipt = h("dl", { class: "answer-summary" });
+      for (const question of pairs) {
+        receipt.append(h("dt", {}, question), h("dd", {}, answers[question].join(", ")));
+      }
+      card.append(receipt);
+    }
+    return card;
+  }
   card.append(h("div", { class: "ask-head" }, h("span", { html: icon("help") }), h("strong", {}, (r.questions || []).length > 1 ? `${r.questions.length} questions` : "Question")));
   const picks = (r.questions || []).map(() => new Set());
   const others = [];
   (r.questions || []).forEach((q, qi) => {
     const opts = h("div", { class: "opts" });
-    const other = h("input", { class: "input", placeholder: "Other answer…", disabled: !pending });
+    const other = h("input", { class: "input", placeholder: "Other answer…" });
     others.push(other);
     (q.options || []).forEach((o) => {
-      const b = h("button", { class: "opt" + (q.multiSelect ? " multi" : ""), type: "button", disabled: !pending, "data-label": o.label, onclick: () => {
+      const b = h("button", { class: "opt" + (q.multiSelect ? " multi" : ""), type: "button", "data-label": o.label, onclick: () => {
         if (q.multiSelect) { picks[qi].has(o.label) ? picks[qi].delete(o.label) : picks[qi].add(o.label); b.classList.toggle("on"); }
         else { picks[qi].clear(); picks[qi].add(o.label); $$(".opt", opts).forEach((x) => x.classList.toggle("on", x === b)); }
       } }, h("span", { class: "box" }), h("span", {}, h("div", { class: "ol" }, o.label), o.description ? h("div", { class: "od" }, o.description) : null));
       opts.append(b);
     });
-    card.append(h("div", {}, h("div", { class: "q" }, q.question), opts, pending ? h("div", { style: { marginTop: "6px" } }, other) : null));
+    card.append(h("div", {}, h("div", { class: "q" }, q.question), opts, h("div", { style: { marginTop: "6px" } }, other)));
   });
   const collect = () => { const answers = {}; (r.questions || []).forEach((q, qi) => { const list = [...picks[qi]]; const extra = others[qi].value.trim(); if (extra) list.push(extra); if (list.length) answers[q.question] = list; }); return answers; };
-  if (pending) {
-    const submit = h("button", { class: "btn sm primary", type: "button", "data-answer": "submit", onclick: () => { const a = collect(); if (!Object.keys(a).length) { toast("Pick an answer first"); return; } respond(r, { outcome: "accepted", answers: a }, submit); } }, "Submit");
-    const chat = h("button", { class: "btn sm", type: "button", onclick: () => respond(r, { outcome: "chat_about_this", answers: collect() }, chat) }, "Chat about this");
-    const skip = h("button", { class: "btn sm ghost", type: "button", onclick: () => respond(r, { outcome: "skip_interview", answers: collect() }, skip) }, "Skip");
-    const planExtras = r.mode === "plan";
-    card.append(h("div", { class: "ask-actions" }, submit, planExtras ? chat : null, h("span", { class: "grow" }), planExtras ? skip : h("button", { class: "btn sm ghost", type: "button", onclick: (e) => respond(r, { outcome: "cancelled" }, e.currentTarget) }, "Dismiss")));
-  } else {
-    const a = r.answer || {};
-    const text = a.answers && Object.keys(a.answers).length ? Object.entries(a.answers).map(([q, v]) => `${v.join(", ")}`).join(" · ") : a.outcome === "skip_interview" ? "Skipped" : a.outcome === "chat_about_this" ? "Chose to discuss" : null;
-    card.append(answered(r, text));
-  }
+  const submit = h("button", { class: "btn sm primary", type: "button", "data-answer": "submit", onclick: () => { const a = collect(); if (!Object.keys(a).length) { toast("Pick an answer first"); return; } respond(r, { outcome: "accepted", answers: a }, submit); } }, "Submit");
+  const chat = h("button", { class: "btn sm", type: "button", onclick: () => respond(r, { outcome: "chat_about_this", answers: collect() }, chat) }, "Chat about this");
+  const skip = h("button", { class: "btn sm ghost", type: "button", onclick: () => respond(r, { outcome: "skip_interview", answers: collect() }, skip) }, "Skip");
+  const planExtras = r.mode === "plan";
+  card.append(h("div", { class: "ask-actions" }, submit, planExtras ? chat : null, h("span", { class: "grow" }), planExtras ? skip : h("button", { class: "btn sm ghost", type: "button", onclick: (e) => respond(r, { outcome: "cancelled" }, e.currentTarget) }, "Dismiss")));
   return card;
 }
 function answered(r, text) {
@@ -1081,6 +1128,8 @@ function openRustPreview(origin, workspace, thread) {
 
 
 function renderComposer() {
+  // Job start and completion can arrive as session-only updates.
+  renderWorking();
   const s = sessionOf();
   $("#chat-stop").hidden = !s.busy; $("#chat-send").hidden = !!s.busy && !prompt.value.trim();
   updateComposer();
@@ -1129,6 +1178,7 @@ prompt.addEventListener("keydown", (e) => {
 $("#chat-form").onsubmit = async (e) => {
   e.preventDefault();
   const text = prompt.value.trim(); const bot = currentBot(); if (!text || !bot || !state.threadId) return;
+  if (text === "/steer") { toast("Add an instruction after /steer"); prompt.focus(); return; }
   prompt.value = ""; updateComposer(); $("#palette").hidden = true;
   const clientId = crypto.randomUUID();
   pending.set(clientId, Date.now());
@@ -1160,7 +1210,10 @@ async function stopTurn() {
 $("#chat-stop").onclick = stopTurn;
 // slash commands come from the agent's available_commands_update
 const palette = { items: [], index: 0 };
-function commandList() { const c = sessionOf().commands; return Array.isArray(c) ? c : []; }
+function commandList() {
+  const s = sessionOf(), commands = Array.isArray(s.commands) ? s.commands : [];
+  return s.job?.canSteer ? [{ name: "steer", description: "Redirect the running task", input: { hint: "instruction" } }, ...commands.filter(c => c.name !== "steer")] : commands;
+}
 let mentionRequest = null;
 function renderMentions(pal, keepIndex) {
   const prefix = prompt.value.slice(0, prompt.selectionStart);

@@ -98,6 +98,13 @@ func (h *botHub) tryRustTurn(ctx context.Context, threadID, input string) (handl
 	system += browserBrief()
 	system += botProfileDetails(bot)
 	system += memoryBrief(bot)
+	run := h.workers[threadID]
+	if run != nil {
+		system += "\nA workspace job is active in this thread. Answer progress questions directly using the following recent events (oldest first). No events means no steps confirmed yet. A tool finishing or failing does not establish the job outcome. Answer unrelated questions normally. If the user wants to redirect the running worker, explain how to use /steer followed by the instruction. Do not claim to have redirected the worker. Recent events: " + strings.Join(run.activity, ", ")
+		if live := h.live[threadID]; live != nil && len(live.pending) > 0 {
+			system += ". Waiting for user input."
+		}
+	}
 	source, name := bot.ID, bot.Name
 	turnCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -105,6 +112,18 @@ func (h *botHub) tryRustTurn(ctx context.Context, threadID, input string) (handl
 	h.store.mu.Unlock()
 	defer cancel()
 
+	if run != nil && run.chatSlot != nil {
+		select {
+		case run.chatSlot <- struct{}{}:
+			defer func() { <-run.chatSlot }()
+		case <-ctx.Done():
+			h.store.mu.Lock()
+			delete(h.rustCancels, threadID)
+			h.store.mu.Unlock()
+			h.finishTurn(threadID, nil, "cancelled", nil)
+			return true, false
+		}
+	}
 	text, err := h.collaborativeTurn(ctx, rustChatInput{Agent: threadID, Thread: threadID, Message: input, Model: model, Bot: source}, system, source, name)
 	h.store.mu.Lock()
 	stopped := errors.Is(ctx.Err(), context.Canceled)
@@ -323,13 +342,26 @@ func (h *botHub) reviewWorker(ctx context.Context, tid string, live *threadLive,
 	}
 	evidence := fmt.Sprintf("Task: %s\nWorker stopped (%s). Tool updates: %d completed, %d failed. Private report:\n%s", tailUTF8(task, 1400), tailUTF8(stop, 64), r.completed, r.failed, report)
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	h.rustCancels[tid] = cancel
+	run := h.workers[tid]
+	if run == nil {
+		h.rustCancels[tid] = cancel
+	}
 	h.store.mu.Unlock()
 	defer cancel()
+	if run != nil && run.chatSlot != nil {
+		select {
+		case run.chatSlot <- struct{}{}:
+			defer func() { <-run.chatSlot }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	reply, err := h.completeRustTurn(ctx, rustChatInput{Agent: tid, Thread: tid, Model: model, Bot: bot.ID, Message: privateValue.ReplaceAllString(evidence, "[redacted]"), review: true}, system)
 	h.store.mu.Lock()
 	defer h.store.mu.Unlock()
-	delete(h.rustCancels, tid)
+	if run == nil {
+		delete(h.rustCancels, tid)
+	}
 	if ctx.Err() == context.Canceled || live.cancel || h.store.threads[tid] == nil {
 		return context.Canceled
 	}

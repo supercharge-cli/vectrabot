@@ -141,6 +141,7 @@ type planEntry struct {
 }
 
 type message struct {
+	JobLog   []string     `json:"jobLog,omitempty"`
 	ID       string       `json:"id"`
 	ClientID string       `json:"clientId,omitempty"`
 	ThreadID string       `json:"threadId"`

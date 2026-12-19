@@ -52,6 +52,8 @@ func fakeAgent() {
 		return <-ch
 	}
 	sessions := 0
+	var steerSession string
+	var redirect chan string
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 0, 1<<20), 16<<20)
 	for in.Scan() {
@@ -106,9 +108,34 @@ func fakeAgent() {
 			reply(map[string]any{"configured": true, "hasApiKey": true, "apiKey": "sk-should-never-leak-1234", "providers": []map[string]any{{"id": "openai", "auth": "api_key"}}})
 		case "_supercharge/setup/save":
 			reply(map[string]any{"saved": true})
+		case "_supercharge/session/steer_active":
+			if sid != steerSession || redirect == nil || p["text"] == "miss" {
+				reply(map[string]string{"status": "missed"})
+			} else {
+				redirect <- p["text"].(string)
+				redirect = nil
+				reply(map[string]string{"status": "injected"})
+			}
 		case "session/prompt":
 			blocks, _ := p["prompt"].([]any)
 			last := blocks[len(blocks)-1].(map[string]any)["text"].(string)
+			if last == "Observe this job." {
+				steerSession = sid
+				redirect = make(chan string, 1)
+				update(sid, map[string]any{"sessionUpdate": "tool_call", "kind": "execute", "title": "password=secret", "status": "failed"})
+				go func(ch chan string, id json.RawMessage, sid string) {
+					text := <-ch
+					for {
+						if _, err := os.Stat(".vectra-release-job"); err == nil {
+							break
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					chunk(sid, "Changed direction to "+text)
+					send(map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]string{"stopReason": "end_turn"}})
+				}(redirect, msg.ID, sid)
+				continue
+			}
 			primed := strings.Contains(blocks[0].(map[string]any)["text"].(string), "<bot_profile>")
 			id := msg.ID
 			go func() {

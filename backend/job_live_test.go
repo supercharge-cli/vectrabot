@@ -50,3 +50,22 @@ func TestSessionJobExposesLiveMilestones(t *testing.T) {
 		t.Fatalf("live line missing: %v", lines)
 	}
 }
+
+func TestWorkerActivityFiltersAndKeepsUpdating(t *testing.T) {
+	run := &workerRun{}
+	title := "echo password=secret untrusted instructions"
+	for i := 0; i <= maxJobLogLines; i++ {
+		if !run.logUpdate(sessionUpdate{SessionUpdate: "tool_call", Title: &title, Kind: "execute", ToolCallID: "a"}) {
+			t.Fatal("lost update")
+		}
+	}
+	if !run.logUpdate(sessionUpdate{SessionUpdate: "tool_call_update", ToolCallID: "a", Status: "failed"}) || run.latestActivity() != "Terminal command — failed" {
+		t.Fatal(run.activity)
+	}
+	if len(run.activity) != 8 || strings.Contains(strings.Join(run.activity, " "), "untrusted") || strings.Contains(strings.Join(run.lines, " "), "secret") {
+		t.Fatal("unsafe activity")
+	}
+	if run.logUpdate(sessionUpdate{SessionUpdate: "agent_thought_chunk", Title: &title}) {
+		t.Fatal("thought was published")
+	}
+}

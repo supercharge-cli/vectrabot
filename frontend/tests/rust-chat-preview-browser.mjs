@@ -9,10 +9,47 @@ import assert from "node:assert/strict";
 const root=resolve(process.argv[2]);
 const dir=await mkdtemp(join(tmpdir(),"vectra-preview-test-"));
 const testScript=`<script type="module">
+// Drive the same event callback used by the desktop client.
+let stream;
+window.EventSource = class { constructor(){stream=this;} close(){} };
 const waitFor = async (get) => { for (let i=0;i<80;i++) { const value=get(); if (value) return value; await new Promise(r=>setTimeout(r,60)); } throw Error("timed out"); };
 try {
   await waitFor(()=>window.__openWorkspace);
   await window.__openWorkspace({id:"fixture",name:"Local test"});
+  await waitFor(()=>stream?.onmessage && document.querySelector("#working"));
+  const frame=(kind, body)=>stream.onmessage({data:JSON.stringify({kind,botId:"fixture",threadId:"trial",...body})});
+  const working=()=>!document.querySelector("#working").hidden;
+  frame("turn",{busy:false});
+  frame("session",{session:{busy:false,job:{state:"running"}}});
+  if(!working() || !document.querySelector("#chat-stop").hidden) throw Error("job start must show activity without blocking chat");
+  frame("session",{session:{busy:false,job:{state:"running",canSteer:true,activity:"Terminal command — completed"}}});
+  if(!document.querySelector("#working-text").textContent.includes("Terminal command — completed")) throw Error("missing live activity");
+  const redirect=document.querySelector("#redirect-job");
+  if(redirect.hidden) throw Error("missing redirect");
+  redirect.click();
+  if(document.querySelector("#chat-prompt").value!=="/steer ") throw Error("redirect prefix");
+  document.querySelector("#chat-prompt").value="";
+  const logStep=(jobLog)=>frame("message",{message:{id:"ack",role:"bot",kind:"text",text:"Working",jobLog,at:Date.now()}});
+  logStep(["Job started"]);
+  document.querySelector(".job-history summary").click();
+  logStep(["Job started","File edit — completed"]);
+  if(!document.querySelector(".job-history[open]")?.textContent.includes("File edit")) throw Error("history lost during update");
+  frame("message",{message:{id:"report",role:"bot",kind:"text",text:"Finished\\n\\nVECTRA_DISPATCH_SUPERCHARGE_V1",at:Date.now()}});
+  frame("session",{session:{busy:false}});
+  if(document.querySelector("#chat-log").textContent.includes("VECTRA_DISPATCH")) throw Error("control marker exposed");
+  if(working()) throw Error("job finished but activity stayed visible");
+  const ask=(state,answer)=>frame("message",{message:{id:"question",role:"bot",kind:"request",at:Date.now(),
+    request:{id:"q1",type:"question",state,answer,questions:[
+      {question:"Repo?",options:[{label:"GitHub URL"},{label:"Upload"}]},
+      {question:"Priority?",options:[{label:"Speed"}]}
+    ]}}});
+  ask("pending");
+  if(document.querySelectorAll("#m-question .opt").length!==3) throw Error("missing choices");
+  ask("answered",{outcome:"accepted",answers:{"Priority?":["ui/ux design"],"Repo?":["GitHub URL"]}});
+  const summary=document.querySelector("#m-question");
+  if(summary.querySelector("button,input") || summary.textContent.includes("Upload")) throw Error("stale answer form");
+  const pairs=Array.from(summary.querySelectorAll("dt,dd"),n=>n.textContent);
+  if(pairs.join("|")!=="Repo?|GitHub URL|Priority?|ui/ux design") throw Error("incorrect answer pairing");
   const draft=document.querySelector("#chat-prompt");
   draft.value="Consult @";
   draft.dispatchEvent(new Event("input"));

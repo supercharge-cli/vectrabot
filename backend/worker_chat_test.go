@@ -16,6 +16,8 @@ func TestChatIsAnsweredWhileAWorkspaceJobRuns(t *testing.T) {
 	script := `#!/bin/sh
 read -r frame
 case "$frame" in
+  *profile.set*"A workspace job is active"*) touch "$STATUS_FILE"; printf '%s\n' '{"id":"chat","result":{"saved":true}}' ;;
+  *"Still there?"*) test -f "$STATUS_FILE" || exit 1; touch "$RELEASE_FILE"; sleep 0.25; printf '%s\n' '{"id":"chat","result":{"text":"Still here."}}' ;;
   *profile.set*) printf '%s\n' '{"id":"chat","result":{"saved":true}}' ;;
   *"Tool updates"*) printf '%s\n' '{"id":"chat","result":{"text":"Job finished."}}' ;;
   *"Hold the job."*) printf '%s\n' '{"id":"chat","result":{"text":"VECTRA_DISPATCH_SUPERCHARGE_V1"}}' ;;
@@ -23,6 +25,8 @@ case "$frame" in
   *) printf '%s\n' '{"id":"chat","result":{"text":"Four."}}' ;;
 esac
 `
+	script = strings.ReplaceAll(script, "$STATUS_FILE", filepath.Join(dir, "status"))
+	script = strings.ReplaceAll(script, "$RELEASE_FILE", filepath.Join(dir, "ws", ".vectra-release-job"))
 	if err := os.WriteFile(bridge, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -30,6 +34,9 @@ esac
 	t.Setenv("VECTRABOT_RUST_CHAT_BIN", bridge)
 	t.Setenv("VECTRABOT_RUST_CHAT_DB", filepath.Join(dir, "chat.db"))
 	e := newBotTestEnv(t)
+	if err := os.Symlink(e.root, filepath.Join(dir, "ws")); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("VECTRABOT_ALLOW_SUPERCHARGE_CHAT", "0")
 	_, body := e.do("GET", "/api/bots", "")
 	bot := body["bots"].([]any)[0].(map[string]any)
@@ -42,10 +49,9 @@ esac
 	e.do("POST", path, `{"text":"what is 2+2"}`)
 	e.waitFor("answered during the job", textContains("Four."))
 
-	// Only now let the job finish, and check it reports on its own lane.
-	if err := os.WriteFile(filepath.Join(e.root, ".vectra-release-job"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// Finish the worker while a follow-up owns the model. Both replies must arrive.
+	e.do("POST", path, `{"text":"Still there?"}`)
+	e.waitFor("overlapping answer", textContains("Still here."))
 	e.waitFor("job result", textContains("Job finished."))
 }
 

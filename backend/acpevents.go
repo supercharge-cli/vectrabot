@@ -83,9 +83,16 @@ func (e *botEvents) notify(method string, params json.RawMessage) {
 		// owner can check progress mid-run rather than waiting for the report.
 		jobChanged := false
 		if run := h.workers[tid]; run != nil {
-			before := len(run.lines)
-			run.logUpdate(u)
-			jobChanged = len(run.lines) != before
+			jobChanged = run.logUpdate(u)
+			if jobChanged {
+				h.recordStepLocked(tid, run, run.latestActivity(), false)
+				if u.Status == "failed" && run.alert != nil {
+					select {
+					case run.alert <- struct{}{}:
+					default:
+					}
+				}
+			}
 		}
 		h.store.mu.Unlock()
 		if publish || jobChanged {

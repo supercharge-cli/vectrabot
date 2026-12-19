@@ -489,3 +489,15 @@ dialog.wide { width: min(820px, calc(100vw - 32px)); }
 
 .brand .mark, .switcher .mark, .mark:has([href="#i-logo"]) { background:#10110f; }
 .mark:has([href="#i-logo"]) svg.i {width:80%;height:80%}
+
+.ask[data-request="question"]:not(.pending) { padding: 11px 14px; gap: 8px; }
+.answer-summary { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.answer-summary dt { color: var(--text-2); font-size: 12.5px; }
+.answer-summary dd { margin: 2px 0 0; color: var(--text); font-weight: 500; white-space: pre-wrap; }
+.answer-summary dd + dt { margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--line); }
+
+.job-history { margin-top: 8px; font-size: 13px; color: var(--text-2); }
+.job-history summary { cursor: pointer; }
+.job-history ol { list-style: none; padding: 0; margin: 8px 0 0; max-height: 15rem; overflow: auto; font: 12px/1.7 var(--mono); }
+.job-history li { white-space: pre-wrap; overflow-wrap: anywhere; }
+#redirect-job { flex-shrink: 0; }
