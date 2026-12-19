@@ -110,11 +110,11 @@ func fakeAgent() {
 			reply(map[string]any{"saved": true})
 		case "_supercharge/session/steer_active":
 			if sid != steerSession || redirect == nil || p["text"] == "miss" {
-				reply(map[string]string{"status": "missed"})
+				reply(map[string]any{"result": map[string]string{"status": "missed"}})
 			} else {
 				redirect <- p["text"].(string)
 				redirect = nil
-				reply(map[string]string{"status": "injected"})
+				reply(map[string]any{"result": map[string]string{"status": "injected"}})
 			}
 		case "session/prompt":
 			blocks, _ := p["prompt"].([]any)

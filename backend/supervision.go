@@ -66,7 +66,13 @@ func (h *botHub) steerLocked(tid, text, clientID string) error {
 	go func() {
 		defer close(receipt)
 		h.publishSession(tid)
-		var result struct{ Status string }
+		type steerReceipt struct {
+			Status string `json:"status"`
+		}
+		var result struct {
+			steerReceipt
+			Result steerReceipt `json:"result"`
+		}
 		err := rt.conn.call(run.ctx, "_supercharge/session/steer_active", map[string]string{"sessionId": sid, "text": instruction}, &result)
 		h.store.mu.Lock()
 		defer h.store.mu.Unlock()
@@ -76,7 +82,12 @@ func (h *botHub) steerLocked(tid, text, clientID string) error {
 		run.receipt = nil
 		note := "I couldn't confirm delivery to Supercharge. Check the worker connection and CLI version."
 		if err == nil {
-			switch result.Status {
+			// ACP extension replies wrap their payload in a result field.
+			status := result.Result.Status
+			if status == "" {
+				status = result.Status
+			}
+			switch status {
 			case "injected":
 				note = "Supercharge received your new instruction in the running task."
 				run.redirects = append(run.redirects, instruction)
