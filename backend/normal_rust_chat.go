@@ -98,9 +98,10 @@ func (h *botHub) tryRustTurn(ctx context.Context, threadID, input string) (handl
 	system += browserBrief()
 	system += botProfileDetails(bot)
 	system += memoryBrief(bot)
+	system += "\nFor a request to create a scheduled routine or reminder, propose it for user review. Return only VECTRA_ROUTINE followed by a space and JSON {\"name\":\"short title\",\"prompt\":\"what to do at runtime\",\"schedule\":{\"type\":\"daily\",\"time\":\"09:00\"}}. Use optional weekdays array 0 Sunday to 6 Saturday, or type interval with everyMinutes (5 to 10080), or once with at in unix milliseconds. Do not execute or claim it is saved. Clarify missing times. Workspace clock " + time.Now().Format(time.RFC3339)
 	run := h.workers[threadID]
 	if run != nil {
-		system += "\nA workspace job is active in this thread. Answer progress questions directly using the following recent events (oldest first). No events means no steps confirmed yet. A tool finishing or failing does not establish the job outcome. Answer unrelated questions normally. If the user wants to redirect the running worker, explain how to use /steer followed by the instruction. Do not claim to have redirected the worker. Recent events: " + strings.Join(run.activity, ", ")
+		system += "\nA workspace job is active in this thread. Answer progress questions directly using the following recent events (oldest first). No events means no steps confirmed yet. A tool finishing or failing does not establish the job outcome. Answer unrelated questions normally. For a clear instruction to change the CURRENT task (including 'use X instead', 'actually make it blue'), return only VECTRA_REDIRECT. This overrides dispatch for corrections. Never redirect questions, quotes, unrelated tasks or ambiguous comments. Ask for clarification if unsure. Current task data: " + privateValue.ReplaceAllString(tailUTF8(run.task, 700), "[redacted]") + ". Do not claim to have redirected the worker. Recent events: " + strings.Join(run.activity, ", ")
 		if live := h.live[threadID]; live != nil && len(live.pending) > 0 {
 			system += ". Waiting for user input."
 		}
@@ -139,6 +140,36 @@ func (h *botHub) tryRustTurn(ctx context.Context, threadID, input string) (handl
 		}
 	}
 	delete(h.rustCancels, threadID)
+	if err == nil && ctx.Err() == nil && h.store.threads[threadID] != nil {
+		if strings.TrimSpace(text) == "VECTRA_REDIRECT" {
+			text = "That task is no longer active. I haven't started another one."
+			if run != nil && h.workers[threadID] == run {
+				if live := h.live[threadID]; live != nil && len(live.pending) > 0 {
+					text = "Please answer the open request first."
+				} else if e := h.redirectLocked(threadID, input, "", false); e != nil {
+					text = e.Error()
+				} else {
+					h.store.mu.Unlock()
+					h.finishTurn(threadID, nil, "", nil)
+					return true, false
+				}
+			}
+		} else if strings.HasPrefix(text, "VECTRA_ROUTINE ") {
+			var draft struct {
+				Name     string          `json:"name"`
+				Prompt   string          `json:"prompt"`
+				Schedule routineSchedule `json:"schedule"`
+			}
+			if json.Unmarshal([]byte(strings.TrimPrefix(text, "VECTRA_ROUTINE ")), &draft) == nil && draft.Name != "" && draft.Prompt != "" && validateSchedule(draft.Schedule) == nil && (draft.Schedule.Type != "once" || draft.Schedule.At > time.Now().UnixMilli()) {
+				body, _ := json.Marshal(draft)
+				h.appendLocked(threadID, &message{Role: "bot", Kind: "routine_draft", Text: string(body)})
+				h.store.mu.Unlock()
+				h.finishTurn(threadID, nil, "", nil)
+				return true, false
+			}
+			text = "What should I schedule, and when should it run?"
+		}
+	}
 	dispatch = err == nil && ctx.Err() == nil && isWorkerDispatch(text) && h.store.threads[threadID] != nil
 	if dispatch {
 		log.Print("vectra: routed workspace job to Supercharge")
@@ -257,6 +288,12 @@ func (e *botEvents) recallWorkerAnswers(ctx context.Context, sessionID string, q
 }
 
 func savedQuestionAnswers(messages []*message, questions []questionItem) map[string][]string {
+	// Desktop actions always require fresh user input, even for identical prompts.
+	for _, q := range questions {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(q.Question)), "desktop handoff:") {
+			return nil
+		}
+	}
 	for i := len(messages) - 1; i >= 0; i-- {
 		card := messages[i].Request
 		if card == nil || card.Type != "question" {
@@ -287,10 +324,10 @@ func savedQuestionAnswers(messages []*message, questions []questionItem) map[str
 
 // Keep only the final contiguous answer after the last tool. Never save raw ACP prose.
 type workerReview struct {
-	report                      string
-	editStarted, browserStarted bool
-	afterTool                   bool
-	completed, failed           int
+	report            string
+	milestone         string
+	afterTool         bool
+	completed, failed int
 }
 
 func (r *workerReview) add(chunk string) {

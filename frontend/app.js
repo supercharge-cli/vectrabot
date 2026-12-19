@@ -415,7 +415,7 @@ function renderBots(loading = false) {
   $("#bot-count").textContent = state.bots.length || "";
   for (const b of bots) {
     const av = h("span", { class: "avatar" }); avatar(av, b, b.busy);
-    list.append(h("button", { class: "bot-row" + (b.id === state.botId ? " on" : ""), type: "button", "data-bot": b.id, onclick: () => selectBot(b.id) }, av,
+    list.append(h("button", { class: "bot-row" + (b.id === state.botId ? " on" : ""), type: "button", title:b.name, "aria-label":b.name, "data-bot": b.id, onclick: () => selectBot(b.id) }, av,
       h("div", { class: "meta" },
         h("div", { class: "top" }, h("span", { class: "name" }, b.name), b.main ? h("span", { class: "tag", title: "Your main bot" }, "Main") : null, b.pinned && !b.main ? h("span", { html: icon("pin", "pin") }) : null, h("span", { class: "time" }, timeAgo(b.lastAt))),
         h("div", { class: "preview" + (b.busy ? " working" : "") }, b.busy ? "Working…" : (b.preview || b.title || "No messages yet")))));
@@ -700,7 +700,7 @@ function upsertMessage(threadId, m) {
     const history = next.querySelector(".job-history");
     if (history && el.querySelector(".job-history[open]")) history.open = true;
     const focused = el.contains(document.activeElement);
-    el.replaceWith(next);
+    next.style.animation = "none"; el.replaceWith(next);
     if (focused && history) history.querySelector("summary").focus({ preventScroll: true });
   }
   else { $("#chat-empty")?.remove(); const label = needsLabel(list, list.length - 1) ? botLabel(m) : null; if (label) $("#chat-log").insertBefore(label, $("#working")); $("#chat-log").insertBefore(renderMessage(m, list, list.length - 1), $("#working")); }
@@ -714,7 +714,9 @@ function botLabel(m) {
   return h("div", { class: "label" }, av, h("strong", {}, bot?.name || "Bot"), h("span", {}, clock(m.at)));
 }
 function renderChat({ keepScroll = false } = {}) {
-  const log = $("#chat-log"); log.replaceChildren();
+  const log = $("#chat-log");
+  const previous = new Set([...log.querySelectorAll(".msg")].map(el=>el.id));
+  log.replaceChildren();
   const list = state.messages.get(state.threadId);
   const bot = currentBot();
   if (!list) { for (let i = 0; i < 3; i++) log.append(h("div", { class: "skeleton", style: { height: i === 1 ? "56px" : "36px", width: i === 1 ? "70%" : "45%", alignSelf: i === 2 ? "flex-end" : "flex-start", borderRadius: "16px", margin: "8px 0" } })); return; }
@@ -729,7 +731,9 @@ function renderChat({ keepScroll = false } = {}) {
   list.forEach((m, i) => {
     if (m.kind === "tool" || m.kind === "thought" || m.kind === "todo" || m.kind === "changes") return;
     if (needsLabel(list, i)) log.append(botLabel(m));
-    log.append(renderMessage(m, list, i));
+    const row = renderMessage(m, list, i);
+    if (!previous.size || previous.has(row.id)) row.style.animation = "none";
+    log.append(row);
   });
 
   const face = h("span", { class: "avatar xs pulse" }); avatar(face, bot, false);
@@ -762,7 +766,9 @@ function renderWorking() {
   redirect.hidden = !job?.canSteer && !job?.redirectPending;
   redirect.disabled = !!job?.redirectPending;
   redirect.textContent = job?.redirectPending ? "Redirect pending…" : "Redirect";
-  if (!w.hidden) $("#working-text").textContent = job ? (job.activity ? `${currentBot()?.name || "The bot"} · ${job.activity}` : `${currentBot()?.name || "The bot"} is working on the job — ask me anything meanwhile`) : activityText(list, currentBot());
+  prompt.placeholder = job ? "Ask a question or change direction…" : "Message " + (currentBot()?.name || "your bot");
+  $("#working-text").title = job?.activity || "";
+  if (!w.hidden) $("#working-text").textContent = job ? (job.redirectPending ? "Waiting for the current step to finish" : "Working") : activityText(list, currentBot());
   $$(".msg.agent .caret").forEach((c) => c.remove());
   if (busy && last?.kind === "text" && last.role === "bot") { const el = document.getElementById("m-" + last.id); const body = el?.querySelector(".body"); if (body) body.innerHTML = markdown(displayReply(last.text), { streaming: true }); }
 }
@@ -837,6 +843,16 @@ function renderMessage(m, list, i) {
     case "tool": return wrap("agent card-msg", toolCard(m.tool));
     case "todo": return wrap("agent card-msg", todoCard(m.entries || []));
     case "changes": return wrap("agent card-msg", changesCard(m.changes || []));
+    case "routine_draft": {
+      let draft;
+      try { draft = JSON.parse(m.text); } catch { return wrap("agent", "Schedule unavailable"); }
+      const s = draft.schedule;
+      const when = s.type === "daily" ? s.time + " · workspace time" : s.type === "interval" ? "Every " + s.everyMinutes + " minutes" : new Date(s.at).toLocaleString();
+      return wrap("agent", h("div",{class:"ask action-card"},
+        h("div",{class:"ask-head"},h("span",{html:icon("clock")}), "Routine draft · " + when),
+        h("strong",{},draft.name),h("div",{},draft.prompt),
+        h("button",{class:"btn",type:"button",onclick:()=>openRoutineDialog(null,draft)},"Review schedule")));
+    }
     case "request": return wrap("agent card-msg", requestCard(m.request));
   }
   return wrap("agent", h("div", { class: "bubble" }, m.text || ""));
@@ -1036,6 +1052,37 @@ function requestCard(r) {
     } else {
       const o = r.answer?.outcome; card.append(answered(r, o === "approved" ? "Approved" : o === "abandoned" ? "Rejected" : o === "cancelled" ? "Sent back for revision" + (r.answer?.feedback ? `: “${r.answer.feedback}”` : "") : null));
     }
+    return card;
+  }
+  const question = r.questions?.[0]?.question || "";
+  if (pending && r.questions?.length === 1 && /^\s*desktop handoff:/i.test(question)) {
+    card.classList.add("action-card");
+    const finish = (answer) => h("button", {class:"btn sm",type:"button",onclick:e=>{
+      if (desk.control) return toast("Return control in Desktop first");
+      respond(r,{outcome:"accepted",answers:{[question]:[answer]}},e.currentTarget);
+    }},answer === "Done" ? "I’m done" : answer);
+    const preview = h("img",{alt:"Current desktop snapshot",hidden:true});
+    const show = h("button",{class:"btn ghost sm",type:"button",onclick:async()=>{
+      show.disabled=true;
+      try {
+        const res=await fetch(state.ws.host+"/v1/computer/frame?after=0",{headers:{authorization:"Bearer "+state.ws.session},cache:"no-store"});
+        if(res.status!==200) throw Error("Desktop preview unavailable");
+        const url=URL.createObjectURL(await res.blob());
+        preview.onload=preview.onerror=()=>URL.revokeObjectURL(url);
+        preview.src=url; preview.hidden=false; show.hidden=true;
+      } catch(err){toast(err.message);show.disabled=false;}
+    }},"Show desktop preview");
+    card.append(h("div",{class:"ask-head"},h("span",{html:icon("monitor")}),"Computer · Action needed"),
+      h("strong",{},question.replace(/^\s*desktop handoff:\s*/i,"")), show, preview,
+      h("div",{class:"ask-actions"},finish("Skip"),finish("Done"),h("button",{class:"btn sm primary",type:"button",onclick:()=>{
+        const request = { threadId: state.threadId, id: r.id, question };
+        selectTab("desktop");
+        if (!desk.control) startControl(request);
+        else if (!desk.control.request) {
+          desk.control.request = request;
+          $("#return-control").textContent = "I’m done";
+        }
+      }},"Take over")));
     return card;
   }
   // Completed questions are a receipt, not a disabled copy of the form.
@@ -1293,10 +1340,13 @@ $("#share").onclick = async () => {
 
 // ---------- info pane ----------
 const app = $("#workspace");
+app.classList.add("compact");
+if (matchMedia("(min-width:1181px)").matches) app.classList.add("no-info");
+$("#quick-thread").onclick = newThread;
 $("#info-toggle").onclick = () => {
   if (matchMedia("(max-width: 1180px)").matches) app.classList.toggle("show-info"); else app.classList.toggle("no-info");
 };
-$("#side-toggle").onclick = () => app.classList.toggle("side-open");
+$("#side-toggle").onclick = () => app.classList.toggle(matchMedia("(max-width:820px)").matches ? "side-open" : "compact");
 $(".main").addEventListener("pointerdown", (e) => { if (!matchMedia("(max-width: 820px)").matches || e.target.closest("#side-toggle, #info-toggle")) return; app.classList.remove("side-open", "show-info"); });
 $$("[data-info]").forEach((b) => (b.onclick = () => {
   $$("[data-info]").forEach((x) => x.classList.toggle("on", x === b));
@@ -1613,9 +1663,10 @@ function renderRoutinesPage() {
 }
 let editingRoutine = null;
 const DAYS = ["S", "M", "T", "W", "T", "F", "S"]; let pickedDays = new Set();
-function openRoutineDialog(r) {
+function openRoutineDialog(r, draft) {
   editingRoutine = r || null;
-  $("#routine-dialog-title").textContent = r ? "Edit routine" : "New routine";
+  r = r || draft;
+  $("#routine-dialog-title").textContent = editingRoutine ? "Edit routine" : "New routine";
   $("#rt-bot").replaceChildren(...state.bots.map((b) => h("option", { value: b.id }, b.name)));
   $("#rt-name").value = r?.name || ""; $("#rt-prompt").value = r?.prompt || ""; $("#rt-bot").value = r?.botId || state.botId;
   const s = r?.schedule || { type: "daily", time: "09:00" };
@@ -1623,7 +1674,7 @@ function openRoutineDialog(r) {
   const at = s.at ? new Date(s.at) : new Date(Date.now() + 3600e3); at.setSeconds(0, 0);
   $("#rt-at").value = new Date(at.getTime() - at.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
   pickedDays = new Set(s.weekdays || []); renderDays(); syncRoutineType();
-  $("#rt-msg").textContent = ""; $("#rt-delete").hidden = !r; $("#routine-dialog").showModal();
+  $("#rt-msg").textContent = ""; $("#rt-delete").hidden = !editingRoutine; $("#routine-dialog").showModal();
 }
 function renderDays() { $("#rt-days").replaceChildren(...DAYS.map((d, i) => h("button", { type: "button", class: "chip" + (pickedDays.has(i) ? " on" : ""), onclick: () => { pickedDays.has(i) ? pickedDays.delete(i) : pickedDays.add(i); renderDays(); } }, d))); }
 function syncRoutineType() { const t = $("#rt-type").value; $("#rt-time-wrap").hidden = t !== "daily"; $("#rt-days-wrap").hidden = t !== "daily"; $("#rt-every-wrap").hidden = t !== "interval"; $("#rt-at-wrap").hidden = t !== "once"; }
@@ -1828,8 +1879,10 @@ async function connectVnc() {
   rfb.addEventListener("disconnect", () => { if (desk.rfb === rfb && desk.control) { setDesk("Disconnected", "bad"); $("#reconnect").hidden = false; } });
   rfb.addEventListener("clipboard", (e) => { $("#clip-text").value = e.detail.text; });
 }
-$("#takeover").onclick = async () => {
-  if (desk.control) return;
+$("#takeover").onclick = () => startControl();
+async function startControl(request) {
+  if (desk.control || desk.starting) return;
+  desk.starting = true;
   const btn = $("#takeover"); btn.classList.add("loading"); wsError("");
   const id = crypto.randomUUID().replace(/-/g, "");
   try {
@@ -1842,7 +1895,8 @@ $("#takeover").onclick = async () => {
     const r = await cloud(inst("/computer/handoff"), { method: "POST", body: JSON.stringify({ action: "start", minutes: 15, handoffId: id, botId: "main" }) });
     if (r.ok !== true || r.handoff !== true) throw new Error(r.error || "Takeover could not be confirmed");
     stopLive();
-    desk.control = { id, expiresAt: Number(r.expiresAt) > 0 ? Number(r.expiresAt) : Date.now() + 15 * 60_000 };
+    desk.control = { id, request, expiresAt: Number(r.expiresAt) > 0 ? Number(r.expiresAt) : Date.now() + 15 * 60_000 };
+    $("#return-control").textContent = request ? "I’m done" : "Return control";
     $("#return-control").hidden = false; btn.hidden = true; $("#clip").hidden = false; $("#control-banner").hidden = false; $("#stage").classList.add("control");
     setDesk("Connecting…", "warn pulse");
     const tick = () => {
@@ -1854,24 +1908,55 @@ $("#takeover").onclick = async () => {
     desk.clipSeen = null; desk.clipTimer = setInterval(pullClipboard, 1500); pullClipboard();
     await connectVnc();
   } catch (err) { wsError(err.message); }
-  finally { btn.classList.remove("loading"); }
-};
+  finally { desk.starting = false; btn.classList.remove("loading"); }
+}
 $("#reconnect").onclick = () => connectVnc().catch((err) => wsError(err.message));
-async function endControl({ silent = false, expired = false } = {}) {
+async function endControl({ silent = false, expired = false, done = false } = {}) {
   const control = desk.control; if (!control) return;
+  if (desk.ending) return;
+  if (done && control.request) {
+    desk.ending = true;
+    $("#return-control").disabled = true;
+    try {
+      const released = await cloud(inst("/computer/handoff"), {
+        method: "POST",
+        body: JSON.stringify({ action: "stop", handoffId: control.id, botId: "main" }),
+      });
+      if (released.ok !== true || released.handoff !== false) throw Error("Could not confirm control was returned");
+    } catch (err) {
+      wsError(err.message);
+      return;
+    } finally {
+      desk.ending = false;
+      $("#return-control").disabled = false;
+    }
+  }
   desk.control = null; clearInterval(desk.timer); clearInterval(desk.clipTimer); desk.rfb?.disconnect(); desk.rfb = null;
   $("#vnc").replaceChildren(); $("#vnc").hidden = true; $("#desk-timer").textContent = "";
   $("#return-control").hidden = true; $("#reconnect").hidden = true; $("#takeover").hidden = false; $("#clip").hidden = true; $("#control-banner").hidden = true; $("#stage").classList.remove("control");
-  if (state.ws) {
+  if (state.ws && !(done && control.request)) {
     try { await fetch(CLOUD + inst("/computer/handoff"), { method: "POST", keepalive: true, headers: { "content-type": "application/json", authorization: "Bearer " + state.token }, body: JSON.stringify({ action: "stop", handoffId: control.id, botId: "main" }) }); }
     catch (err) { if (!silent) wsError(err.message); }
+  }
+  if (done && control.request) {
+    const { threadId, id, question } = control.request;
+    if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+    selectTab("chat");
+    if (state.threadId !== threadId) await openThread(threadId);
+    try {
+      await api(`/api/threads/${enc(threadId)}/respond`, "POST", {
+        requestId: id,
+        answer: { outcome: "accepted", answers: { [question]: ["Done"] } },
+      });
+    } catch (err) { wsError(err.message); }
+    return;
   }
   if (!silent) {
     toast(expired ? "Control expired · returned to the agent" : "Control returned to the agent");
     if (state.tab === "desktop") startLive(); else setDesk("Agent in control", "ok");
   }
 }
-$("#return-control").onclick = () => endControl();
+$("#return-control").onclick = () => endControl({ done: true });
 addEventListener("pagehide", () => endControl({ silent: true }));
 async function pullClipboard() {
   if (!desk.control || !state.ws) return;

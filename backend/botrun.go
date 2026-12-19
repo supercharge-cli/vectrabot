@@ -1036,7 +1036,7 @@ func (h *botHub) runTurn(threadID, text string) {
 			live.review = &workerReview{}
 			h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "I’m supervising the workspace job. I’ll report the result here."})
 			_ = h.store.saveThreadLocked(threadID)
-			blocks = append(blocks, map[string]any{"type": "text", "text": "You are a private Supercharge worker for this workspace. Report to Vectra, not directly to the user. Use structured questions for missing information. End with a concise report of changes, tests, links and unresolved issues. Never include credentials. You have the workspace shell, so answer questions about the machine by running the commands yourself (uname, lscpu, free, df) and report the real output rather than explaining that you cannot access it."})
+			blocks = append(blocks, map[string]any{"type": "text", "text": "You are a private Supercharge worker for this workspace. Report to Vectra, not directly to the user. Use structured questions for missing information. When human interaction with the desktop is needed, pause with a single structured question starting with Desktop handoff: and explain the user action, offering Done and Skip. Never ask for passwords or codes. Before lengthy operations provide a brief public milestone line starting with Progress: describing what you are doing, without secrets, raw commands or private reasoning. End with a concise report of changes, tests, links and unresolved issues. Never include credentials. You have the workspace shell, so answer questions about the machine by running the commands yourself (uname, lscpu, free, df) and report the real output rather than explaining that you cannot access it."})
 			// Per dispatch, not only the intro: threads that predate these
 			// commands are already primed and would never see them.
 			blocks = append(blocks, map[string]any{"type": "text", "text": botCommandBrief()})
@@ -1077,7 +1077,7 @@ func (h *botHub) startWorker(threadID, task string) {
 		return
 	}
 	if h.workers[threadID] != nil {
-		h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "A task is already running. Use /steer followed by your instruction to change it."})
+		h.appendLocked(threadID, &message{Role: "bot", Kind: "notice", Text: "I'm still working on the current task. Tell me what to change, or open a new thread for a separate task."})
 		h.store.mu.Unlock()
 		h.finishTurn(threadID, nil, "", nil)
 		return
@@ -1143,7 +1143,7 @@ func (h *botHub) runWorker(threadID, botID, task string) {
 	}
 	live.textMsg, live.thoughtMsg, live.todoMsg = "", "", ""
 	live.before = snapshotTree(h.root)
-	blocks = append(blocks, map[string]any{"type": "text", "text": "You are a private Supercharge worker for this workspace. Report to Vectra, not directly to the user. Use structured questions for missing information. End with a concise report of changes, tests, links and unresolved issues. Never include credentials. You have the workspace shell, so answer questions about the machine by running the commands yourself (uname, lscpu, free, df) and report the real output rather than explaining that you cannot access it."})
+	blocks = append(blocks, map[string]any{"type": "text", "text": "You are a private Supercharge worker for this workspace. Report to Vectra, not directly to the user. Use structured questions for missing information. When human interaction with the desktop is needed, pause with a single structured question starting with Desktop handoff: and explain the user action, offering Done and Skip. Never ask for passwords or codes. Before lengthy operations provide a brief public milestone line starting with Progress: describing what you are doing, without secrets, raw commands or private reasoning. End with a concise report of changes, tests, links and unresolved issues. Never include credentials. You have the workspace shell, so answer questions about the machine by running the commands yourself (uname, lscpu, free, df) and report the real output rather than explaining that you cannot access it."})
 	blocks = append(blocks, map[string]any{"type": "text", "text": botCommandBrief()})
 	blocks = append(blocks, map[string]any{"type": "text", "text": workerConversationContext(h.store.messagesLocked(threadID))})
 	blocks = append(blocks, map[string]any{"type": "text", "text": task})
@@ -1153,7 +1153,7 @@ func (h *botHub) runWorker(threadID, botID, task string) {
 	run.ctx = ctx
 	progressCtx, stopProgress := context.WithCancel(ctx)
 	if h.rustChat != nil {
-		go h.supervise(progressCtx, threadID, run, 60*time.Second)
+		go h.supervise(progressCtx, threadID, run, 18*time.Second)
 	}
 	h.store.mu.Unlock()
 	h.publishSession(threadID)

@@ -23,7 +23,7 @@ try {
   frame("session",{session:{busy:false,job:{state:"running"}}});
   if(!working() || !document.querySelector("#chat-stop").hidden) throw Error("job start must show activity without blocking chat");
   frame("session",{session:{busy:false,job:{state:"running",canSteer:true,activity:"Terminal command — completed"}}});
-  if(!document.querySelector("#working-text").textContent.includes("Terminal command — completed")) throw Error("missing live activity");
+  if(!document.querySelector("#working-text").title.includes("Terminal command — completed")) throw Error("missing live activity");
   const redirect=document.querySelector("#redirect-job");
   if(redirect.hidden) throw Error("missing redirect");
   redirect.click();
@@ -50,6 +50,12 @@ try {
   if(summary.querySelector("button,input") || summary.textContent.includes("Upload")) throw Error("stale answer form");
   const pairs=Array.from(summary.querySelectorAll("dt,dd"),n=>n.textContent);
   if(pairs.join("|")!=="Repo?|GitHub URL|Priority?|ui/ux design") throw Error("incorrect answer pairing");
+  frame("message",{message:{id:"desk",role:"bot",kind:"request",at:Date.now(),request:{id:"desk",type:"question",state:"pending",questions:[{question:"Desktop handoff: Check the screen"}]}}});
+  if(!document.querySelector("#m-desk .action-card").textContent.includes("Take over")) throw Error("missing handoff");
+  frame("message",{message:{id:"routine",role:"bot",kind:"routine_draft",at:Date.now(),text:JSON.stringify({name:"Check",prompt:"Check status",schedule:{type:"daily",time:"09:15"}})}});
+  document.querySelector("#m-routine button").click();
+  if(document.querySelector("#rt-time").value!=="09:15" || !document.querySelector("#rt-delete").hidden) throw Error("wrong schedule draft");
+  document.querySelector("#routine-dialog").close();
   const draft=document.querySelector("#chat-prompt");
   draft.value="Consult @";
   draft.dispatchEvent(new Event("input"));
@@ -85,13 +91,16 @@ try {
   expect(vendor(), terminal);
   document.querySelector('[data-tab="desktop"]').click();
   expect(vendor(), terminal);
-  document.querySelector("#takeover").click();
+  document.querySelector('[data-tab="chat"]').click();
+  [...document.querySelectorAll("#m-desk button")].find(b=>b.textContent==="Take over").click();
   await waitFor(()=>document.getElementById("vnc").dataset.fixtureConnected);
   expect(vendor(), ["/vendor/novnc/rfb-bundle.js", ...terminal]);
+  document.querySelector("#return-control").click();
+  await waitFor(()=>!document.querySelector("#chat").hidden);
   document.documentElement.dataset.rustPreviewBrowser="passed";
 } catch (e) {document.documentElement.dataset.rustPreviewBrowser=e.message;}
 </script>`;
-let calls=0, redirect=0;
+let calls=0, redirect=0, released=false, resumed=0;
 const mime={".js":"text/javascript",".mjs":"text/javascript",".css":"text/css",".html":"text/html",".svg":"image/svg+xml"};
 const server=createServer(async(req,res)=>{
  try {
@@ -102,7 +111,19 @@ const server=createServer(async(req,res)=>{
   if(route==="/api/bots") return json({bots:[{id:"fixture",name:"Fixture",main:true,threadId:"trial",tasks:[{threadId:"trial",title:"Local preview"}]}]});
   if(route==="/api/mentions") return json({items:["Code Review","Daily check","GitHub"].map((name,i)=>({id:String(i),kind:["Bot","Routine","Plugin"][i],name,label:"@"+name}))});
   if(route==="/api/events") return res.writeHead(204).end();
-  if(route.endsWith("/computer/handoff")) return json({ok:true,handoff:true});
+  if(route.endsWith("/computer/handoff") || route==="/api/threads/trial/respond") {
+    let body="";
+    for await (const chunk of req) body+=chunk;
+    const data=JSON.parse(body);
+    if(route.endsWith("/respond")) {
+      assert.equal(released,true);
+      assert.deepEqual(data,{requestId:"desk",answer:{outcome:"accepted",answers:{"Desktop handoff: Check the screen":["Done"]}}});
+      resumed++;
+      return json({ok:true});
+    }
+    released = data.action==="stop";
+    return json({ok:true,handoff:!released});
+  }
   if(route.endsWith("/computer/vnc-ticket")) return json({wsUrl:base.replace("http:","ws:")+"/fixture"});
 
   if(route==="/v1/chat/experimental") {
@@ -141,6 +162,7 @@ try {
  assert.match(html,/<html[^>]*data-rust-preview-browser="passed"/,html.match(/data-rust-preview-browser="[^"]*"/)?.[0]||"no completion marker");
  assert.equal(calls,1);
  assert.equal(redirect,0);
+ assert.equal(resumed,1);
  const paths = ["vendor/novnc/rfb-bundle.js","vendor/xterm/addon-fit.js","vendor/xterm/xterm.css","vendor/xterm/xterm.js"];
  const bytes = (await Promise.all(paths.map(path=>readFile(join(root,path))))).reduce((sum, file)=>sum+file.length,0);
  console.log("Chromium: authenticated chat preview passed. Startup: 0/4 tool vendor requests ("+bytes+" raw vendor bytes deferred). Terminal: 3 only; desktop takeover: 1 more (mock VNC).");

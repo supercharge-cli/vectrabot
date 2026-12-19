@@ -216,6 +216,13 @@ func (h *botHub) applyUpdateLocked(tid string, live *threadLive, u sessionUpdate
 			return false
 		case "tool_call", "tool_call_update":
 			if r := live.review; r != nil {
+				if !r.afterTool {
+					for _, line := range strings.Split(r.report, "\n") {
+						if strings.HasPrefix(line, "Progress: ") && len(line) <= 320 && !privateValue.MatchString(line) {
+							r.milestone = strings.TrimPrefix(line, "Progress: ")
+						}
+					}
+				}
 				r.afterTool = true
 				if u.Status == "failed" {
 					r.failed++
@@ -223,14 +230,7 @@ func (h *botHub) applyUpdateLocked(tid string, live *threadLive, u sessionUpdate
 				if u.Status == "completed" {
 					r.completed++
 				}
-				if u.Kind == "edit" && !r.editStarted {
-					r.editStarted = true
-					h.appendLocked(tid, &message{Role: "bot", Kind: "notice", Text: "The worker has started editing the workspace."})
-				}
-				if u.Title != nil && strings.Contains(strings.ToLower(*u.Title), "browser") && !r.browserStarted {
-					r.browserStarted = true
-					h.appendLocked(tid, &message{Role: "bot", Kind: "notice", Text: "The worker is using the browser."})
-				}
+
 			}
 			return false
 		}

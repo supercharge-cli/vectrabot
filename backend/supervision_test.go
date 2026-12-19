@@ -8,6 +8,11 @@ import (
 )
 
 func TestSupervisedRedirectAndReconnect(t *testing.T) {
+	for _, instruction := range []string{"/steer blue", "blue"} {
+		t.Run(instruction, func(t *testing.T) { verifyRedirect(t, instruction) })
+	}
+}
+func verifyRedirect(t *testing.T, instruction string) {
 	dir := t.TempDir()
 	bridge := filepath.Join(dir, "bridge")
 	script := `#!/bin/sh
@@ -17,6 +22,7 @@ case "$frame" in
  *progress_*secret*) exit 3 ;;
  *progress_*"Terminal command"*"failed"*) printf '%s\n' '{"id":"chat","result":{"text":"A command failed. The job is still running."}}' ;;
  *"Changed direction to blue"*) printf '%s\n' '{"id":"chat","result":{"text":"Completed in blue."}}' ;;
+ *blue*) printf '%s\n' '{"id":"chat","result":{"text":"VECTRA_REDIRECT"}}' ;;
  *) printf '%s\n' '{"id":"chat","result":{"text":"Ordinary reply."}}' ;;
 esac
 `
@@ -47,7 +53,7 @@ esac
 	post(`{"text":"/steer miss"}`)
 	e.waitFor("missed redirect", textContains("missed this instruction"))
 	for i := 0; i < 2; i++ {
-		post(`{"text":"/steer blue","clientId":"unique-redirect"}`)
+		post(`{"text":"` + instruction + `","clientId":"unique-redirect"}`)
 	}
 	e.waitFor("active receipt", textContains("received your new instruction"))
 	if err := os.WriteFile(filepath.Join(e.root, ".vectra-release-job"), nil, 0600); err != nil {
@@ -66,5 +72,14 @@ esac
 	}
 	if count != 1 || strings.Count(history, "Job started") != 1 || !strings.Contains(history, "Job finished") || !strings.Contains(history, "Terminal command — failed") || strings.Contains(history, "secret") {
 		t.Fatalf("count %d, history %q", count, history)
+	}
+}
+
+func TestDesktopRequiresFreshAnswer(t *testing.T) {
+	q := "Desktop handoff: Check this page"
+	questions := []questionItem{{Question: q}}
+	m := &message{Request: &requestCard{Type: "question", State: "answered", Questions: questions, Answer: map[string]any{"outcome": "accepted", "answers": map[string][]string{q: {"Done"}}}}}
+	if savedQuestionAnswers([]*message{m}, questions) != nil {
+		t.Fatal("replayed desktop interaction")
 	}
 }
